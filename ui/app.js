@@ -1,7 +1,7 @@
 "use strict";
 // ProjectVault — веб-интерфейс. Без внешних библиотек; весь текст выводится через textContent.
 
-const S = { state: null, groups: [], settings: {}, tab: "station", sel: null, revealed: {} };
+const S = { state: null, groups: [], settings: {}, tab: "projects", sel: null, revealed: {} };
 
 // ---------- утилиты
 function h(tag, attrs, ...kids) {
@@ -100,14 +100,14 @@ function renderUnlock() {
 }
 
 // ---------- основной экран
-const TABS = [["station", "Станция"], ["projects", "Проекты"], ["skills", "Скилы и агенты"], ["agent", "Доступы агентов"],
+const TABS = [["projects", "Проекты"], ["skills", "Скилы и агенты"], ["agent", "Доступы агентов"],
   ["personal", "Личное"], ["audit", "Журнал доступа"], ["settings", "Настройки"]];
 
 function render() {
   const header = h("header", {},
     h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Станция"),
     h("nav", { class: "tabs" }, TABS.map(([k, label]) =>
-      h("button", { class: S.tab === k ? "on" : "", onclick: () => { if (k === S.tab || !guard()) return; setDirty(false); S.tab = k; S.sel = null; render(); } }, label))),
+      h("button", { class: S.tab === k ? "on" : "", onclick: () => { if (k === S.tab || !guard()) return; setDirty(false); ST.editing = false; S.tab = k; S.sel = null; render(); } }, label))),
     h("div", { class: "spacer" }),
     h("button", { class: "btn ghost", onclick: openSearch, title: "Поиск по проектам, журналам, заметкам, скилам" }, "Поиск  Ctrl+K"),
     h("button", { class: "btn", onclick: async () => { if (!guard()) return; await api("/api/lock", {}); boot(); } }, "Заблокировать"));
@@ -119,13 +119,12 @@ function render() {
     ". Попросите клиента отозвать доступы и отметьте их.") : null;
 
   let body;
-  if (S.tab === "station") body = viewStation();
-  else if (S.tab === "projects") body = viewProjects();
+  if (S.tab === "projects") body = viewProjects();
   else if (S.tab === "skills") body = viewSkills();
   else if (S.tab === "audit") body = h("div", { class: "single" }, renderAudit());
-  else if (S.tab === "settings") body = h("div", { class: "single" }, renderSettings());
+  else if (S.tab === "settings") body = h("div", { class: "single" }, renderSettings(), stationSettingsCard());
   else body = h("main", {}, renderList(), renderDetail());
-  root(header, banner, body);
+  keepScroll(() => root(header, banner, body));
 }
 function openGroup(g) {
   if (g.section !== "project") { S.tab = g.section; S.sel = g.id; return render(); }

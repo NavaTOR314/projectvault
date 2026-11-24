@@ -97,7 +97,8 @@ try:
         code, o = prompt_hook(phrase)
         check(code == 0 and "session-retro" in json.loads(o)["hookSpecificOutput"]["additionalContext"],
               f"«{phrase}» запускает ретроспективу")
-    for phrase in ("покажи vault context", "контекст проекта какой?", "сделай деплой"):
+    for phrase in ("покажи vault context", "контекст проекта какой?", "сделай деплой",
+                   "названия лучше писать коротко, если будет написано например сброс контекста то так будет понятней"):
         code, o = prompt_hook(phrase)
         check(code == 0 and o.strip() == "", f"«{phrase}» — не триггер")
     r = subprocess.run([PY, str(APP / "claude_hook.py")], env=raw_env, capture_output=True,

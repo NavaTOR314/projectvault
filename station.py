@@ -187,11 +187,19 @@ def git(folder: str, *args: str) -> tuple[int, str]:
 
 
 def code_state(folder: str) -> dict:
-    code, head = git(folder, "rev-parse", "HEAD")
+    """Коммит и чистота рабочей папки — одним вызовом git (каждый вызов на Windows ~0,1 с)."""
+    code, out = git(folder, "status", "--porcelain=v2", "--branch")
     if code != 0:
         return {"commit": None, "clean": False, "git": False}
-    _, st = git(folder, "status", "--porcelain")
-    return {"commit": head, "clean": st == "", "git": True, "dirty": st.splitlines()[:10]}
+    head, dirty = None, []
+    for line in out.splitlines():
+        if line.startswith("# branch.oid "):
+            head = line.split()[-1]
+        elif not line.startswith("#"):
+            dirty.append(line.split()[-1] if line[0] in "12?u" else line)
+    if not head or head == "(initial)":
+        return {"commit": None, "clean": False, "git": True, "dirty": dirty[:10]}
+    return {"commit": head, "clean": not dirty, "git": True, "dirty": dirty[:10]}
 
 
 # ---------------------------------------------------------------- проверки и отметки
@@ -314,7 +322,7 @@ def record_action(pid: str, action: str, commit: str | None, by: str) -> None:
     _state_file(pid).write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
 
 
-def gate_failures(p: dict, action: str, by: str = "") -> list[str]:
+def gate_failures(p: dict, action: str, by: str = "", state: dict | None = None) -> list[str]:
     """Что мешает выполнить действие. Каждая строка — причина и маршрут."""
     acts = p.get("actions") or {}
     if action not in acts:
@@ -335,7 +343,7 @@ def gate_failures(p: dict, action: str, by: str = "") -> list[str]:
     if cfg.get("hours") and not _in_hours(t.time(), cfg["hours"]):
         fails.append(f"сейчас {t:%H:%M}, а «{action}» разрешено с {cfg['hours'].replace('-', ' до ')} → вернитесь позже")
     needs_git = cfg.get("clean") or cfg.get("requires")
-    st = code_state(p["folder"]) if needs_git else {}
+    st = (state or code_state(p["folder"])) if needs_git else {}
     if needs_git and not st.get("git"):
         fails.append(f"папка {p['folder']} — не git-репозиторий")
     else:
@@ -371,19 +379,30 @@ def _frontmatter(text: str) -> dict:
     return out
 
 
+def _title(text: str, fallback: str) -> str:
+    """Короткое человеческое название — первый заголовок «# …» после шапки."""
+    body = re.sub(r"^---\s*\n.*?\n---\s*\n", "", text, count=1, flags=re.S)
+    m = re.search(r"(?m)^#\s+(.+)$", body)
+    return m.group(1).strip() if m else fallback
+
+
 def skills() -> list[dict]:
     res = []
     for f in sorted((root() / "skills").glob("*/SKILL.md")):
-        fm = _frontmatter(f.read_text("utf-8"))
-        res.append({"name": fm.get("name", f.parent.name), "description": fm.get("description", ""), "path": str(f)})
+        text = f.read_text("utf-8")
+        fm = _frontmatter(text)
+        name = fm.get("name", f.parent.name)
+        res.append({"name": name, "title": _title(text, name), "description": fm.get("description", ""), "path": str(f)})
     return res
 
 
 def agents() -> list[dict]:
     res = []
     for f in sorted((root() / "agents").glob("*.md")):
-        fm = _frontmatter(f.read_text("utf-8"))
-        res.append({"name": fm.get("name", f.stem), "description": fm.get("description", ""), "path": str(f)})
+        text = f.read_text("utf-8")
+        fm = _frontmatter(text)
+        name = fm.get("name", f.stem)
+        res.append({"name": name, "title": _title(text, name), "description": fm.get("description", ""), "path": str(f)})
     return res
 
 

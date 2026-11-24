@@ -1,14 +1,17 @@
 "use strict";
-// Станция в интерфейсе: сводка, проекты (обзор, журнал, знания, доступы), скилы и агенты, поиск, запуск проверок.
+// Станция в интерфейсе: проекты (обзор, журнал, знания, доступы), скилы и агенты, поиск, запуск проверок.
+// Данные кэшируются: переключения мгновенные, свежие данные подтягиваются в фоне и перерисовывают только своё место.
 // Весь текст — через textContent / h(); Markdown собирается в DOM без innerHTML.
 
-const ST = { ov: null, proj: null, pid: null, ptab: "overview", kfile: null, pq: "", pfilter: "active",
-  sk: null, skfile: "SKILL.md", dirty: false };
+const ST = { pid: null, ptab: "overview", kfile: null, pq: "", pfilter: "active",
+  skind: "skill", sk: null, skfile: null, sq: "", dirty: false, editing: false };
+const CACHE = new Map();   // ключ → { data, s (JSON), at }
+const FRESH_MS = 4000;     // моложе — не перезапрашиваем
 
 // ---------- мелочи
 function ago(ts) {
   if (!ts) return "—";
-  const d = new Date(ts.replace(" ", "T")); const s = (Date.now() - d) / 1000;
+  const d = new Date(String(ts).replace(" ", "T")); const s = (Date.now() - d) / 1000;
   if (isNaN(s)) return ts;
   if (s < 60) return "только что";
   if (s < 3600) return `${Math.round(s / 60)} мин назад`;
@@ -17,11 +20,57 @@ function ago(ts) {
   return d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 }
 const sha = (c) => (c ? c.slice(0, 7) : "—");
-function firstLine(t) { return (t || "").split("\n").map(x => x.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) || ""; }
 function guard() { return !ST.dirty || confirm("Есть несохранённые изменения. Уйти без сохранения?"); }
 function setDirty(v) { ST.dirty = v; }
 window.addEventListener("beforeunload", (e) => { if (ST.dirty) { e.preventDefault(); e.returnValue = ""; } });
 function copyText(t) { navigator.clipboard.writeText(t).then(() => toast("Скопировано")); }
+
+// ---------- кэш: показать сразу, обновить в фоне
+const PENDING = new Map();  // ключ → один общий запрос, сколько бы блоков его ни ждали
+function fetchShared(key, fetcher) {
+  if (!PENDING.has(key)) PENDING.set(key, fetcher().then(data => {
+    const s = JSON.stringify(data); const old = CACHE.get(key);
+    CACHE.set(key, { data, s, at: Date.now() });
+    return { data, changed: !old || old.s !== s };
+  }).finally(() => PENDING.delete(key)));
+  return PENDING.get(key);
+}
+function cached(key, fetcher, build, opts = {}) {
+  const box = h("div", { class: opts.cls || "cbox" });
+  let shown = null;  // JSON того, что сейчас нарисовано в этом блоке
+  const draw = (data, s) => { shown = s; box.replaceChildren(...[].concat(build(data)).filter(x => x != null && x !== false)); };
+  const hit = CACHE.get(key);
+  if (hit) draw(hit.data, hit.s); else box.append(h("div", { class: "skeleton" }));
+  if (!hit || Date.now() - hit.at > FRESH_MS) {
+    fetchShared(key, fetcher).then(() => {
+      const cur = CACHE.get(key);
+      if (cur && cur.s !== shown && box.isConnected && !ST.editing) draw(cur.data, cur.s);
+    }).catch(e => { if (!hit) box.replaceChildren(h("p", { class: "err pad" }, e.message)); });
+  }
+  return box;
+}
+function invalidate(prefix) { for (const k of [...CACHE.keys()]) if (k.startsWith(prefix)) CACHE.get(k).at = 0; }
+const getOverview = () => api("/api/station/overview", {});
+const getProject = (id) => api("/api/station/project", { id });
+
+// Перерисовка с сохранением прокрутки, если остаёмся на том же месте
+let lastPlace = "";
+function stationGo(tab, opts = {}) {
+  if (!guard()) return;
+  setDirty(false); ST.editing = false;
+  S.tab = tab;
+  for (const k of ["pid", "ptab", "kfile", "skind", "sk", "skfile"]) if (opts[k] !== undefined) ST[k] = opts[k];
+  render();
+}
+function placeKey() { return [S.tab, ST.pid, ST.ptab, ST.kfile, ST.skind, ST.sk, ST.skfile].join("|"); }
+function keepScroll(fn) {
+  const key = placeKey(); const y = window.scrollY; const sideEl = document.querySelector(".side");
+  const sy = sideEl ? sideEl.scrollTop : 0;
+  fn();
+  if (key === lastPlace) { window.scrollTo(0, y); const s2 = document.querySelector(".side"); if (s2) s2.scrollTop = sy; }
+  else window.scrollTo(0, 0);
+  lastPlace = key;
+}
 
 // ---------- Markdown → DOM
 function mdInline(s) {
@@ -75,7 +124,7 @@ function md(text) {
     if (/^\s*\|/.test(l)) {
       const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
-      const body = rows.filter(r => !(/^[\s|:-]+$/.test(r) && r.includes("-")));  // без строки-разделителя |---|
+      const body = rows.filter(r => !(/^[\s|:-]+$/.test(r) && r.includes("-")));
       const [head, ...rest] = body;
       el.append(h("table", { class: "mdt" }, h("thead", {}, h("tr", {}, cells(head).map(c => h("th", {}, mdInline(c))))),
         h("tbody", {}, rest.map(r => h("tr", {}, cells(r).map(c => h("td", {}, mdInline(c))))))));
@@ -99,299 +148,251 @@ function md(text) {
   return el;
 }
 
-// ---------- данные
-async function loadOverview() { ST.ov = await api("/api/station/overview", {}); return ST.ov; }
-async function loadProject(id) { ST.proj = await api("/api/station/project", { id }); ST.pid = id; return ST.proj; }
-function stationGo(tab, opts = {}) {
-  if (!guard()) return;
-  setDirty(false);
-  S.tab = tab;
-  if (opts.pid !== undefined) ST.pid = opts.pid;
-  if (opts.ptab) ST.ptab = opts.ptab;
-  if (opts.kfile !== undefined) ST.kfile = opts.kfile;
-  if (opts.sk !== undefined) { ST.sk = opts.sk; ST.skfile = opts.skfile || (opts.sk && opts.sk.kind === "skill" ? "SKILL.md" : null); }
-  render();
-}
-function loading(fn) {
-  const wrap = h("div", {}, h("p", { class: "muted pad" }, "Загрузка…"));
-  Promise.resolve().then(fn).then(kids => wrap.replaceChildren(...[].concat(kids).filter(Boolean)))
-    .catch(e => wrap.replaceChildren(h("p", { class: "err pad" }, e.message)));
-  return wrap;
-}
-function checksBadge(p) {
-  if (!p.checks.length) return h("span", { class: "muted" }, "—");
-  const ok = p.checks.filter(c => c.ok).length;
-  return h("span", { class: ok === p.checks.length ? "ok" : "bad", title: p.checks.map(c => `${c.ok ? "✓" : "✗"} ${c.name}`).join("\n") },
-    ok === p.checks.length ? `✓ ${ok}/${p.checks.length}` : `✗ ${ok}/${p.checks.length}`);
-}
+// ---------- значки состояния
 function gitBadge(p) {
   if (!p.git || !p.git.git) return h("span", { class: "muted" }, "нет git");
-  return h("span", { class: "mono" }, sha(p.git.commit), p.git.clean ? null : h("span", { class: "chip warn", title: (p.git.dirty || []).join("\n") }, "изменения"));
-}
-function lastDeploy(p) {
-  const a = p.actions_done || {}; const k = Object.keys(a).filter(x => x !== "prod-check").sort((x, y) => (a[y].at > a[x].at ? 1 : -1))[0];
-  return k ? h("span", {}, `${k} · ${ago(a[k].at)} · `, h("span", { class: "mono" }, sha(a[k].commit))) : h("span", { class: "muted" }, "—");
-}
-
-// ---------- СТАНЦИЯ
-function viewStation() {
-  return h("div", { class: "wide" }, loading(async () => {
-    const ov = await loadOverview();
-    const ps = [...ov.projects].sort((a, b) => (b.updated > a.updated ? 1 : -1));
-    const act = ps.filter(p => p.status === "active");
-    const stat = (n, label, cls) => h("div", { class: "stat " + (cls || "") }, h("b", {}, String(n)), h("span", {}, label));
-    const nextAll = ps.filter(p => p.next.length);
-    return [
-      h("div", { class: "row between" }, h("h1", { class: "page" }, "Станция"),
-        h("button", { class: "btn primary", onclick: () => newProject() }, "+ Новый проект")),
-      h("div", { class: "stats" },
-        stat(act.length, "активных проектов"),
-        stat(ps.filter(p => p.lock).length, "сейчас в работе", ps.some(p => p.lock) ? "info" : ""),
-        stat(ps.filter(p => p.checks.length && p.checks.some(c => !c.ok)).length, "проверки не пройдены для текущего кода"),
-        stat(ps.filter(p => p.git && p.git.git && !p.git.clean).length, "с незакоммиченными изменениями"),
-        stat(nextAll.reduce((n, p) => n + p.next.length, 0), "открытых пунктов «Дальше»", nextAll.length ? "warn" : "")),
-      h("div", { class: "card" }, h("table", { class: "grid" },
-        h("thead", {}, h("tr", {}, ["Проект", "Статус", "Сейчас", "Код", "Проверки", "Последнее действие", "Последняя запись"].map(t => h("th", {}, t)))),
-        h("tbody", {}, ps.length ? ps.map(p => h("tr", { class: "click", onclick: () => stationGo("projects", { pid: p.id, ptab: "overview" }) },
-          h("td", {}, h("div", { class: "t" }, p.title), h("div", { class: "s" }, p.client || p.id)),
-          h("td", {}, statusBadge(p.status)),
-          h("td", {}, p.lock ? h("span", { class: "chip info", title: p.lock.task || "" }, p.lock.by) : h("span", { class: "muted" }, "свободен")),
-          h("td", {}, gitBadge(p)), h("td", {}, checksBadge(p)), h("td", {}, lastDeploy(p)),
-          h("td", { class: "last" }, p.last_entry ? [h("span", { class: "muted" }, `${ago(p.last_entry.at)} · ${p.last_entry.by || "—"}: `), firstLine(p.last_entry.text)] : "—")))
-          : h("tr", {}, h("td", { colspan: 7, class: "muted" }, "Проектов пока нет — «+ Новый проект»."))))),
-      ov.orphan_groups.length ? h("div", { class: "card pad" }, h("h2", {}, "Проекты в сейфе без библиотеки"),
-        h("p", { class: "muted" }, "Есть доступы, но нет описания, журнала и правил. Зарегистрируйте папку с кодом — появится библиотека."),
-        ov.orphan_groups.map(g => h("div", { class: "row between line" }, h("span", {}, g.title, " ", h("code", {}, g.name)),
-          h("button", { class: "btn small", onclick: () => newProject({ id: g.name, title: g.title, folder: g.folder }) }, "Зарегистрировать")))) : null,
-      h("div", { class: "cols" },
-        h("div", { class: "card pad" }, h("h2", {}, "Дальше — по всем проектам"),
-          nextAll.length ? nextAll.map(p => h("div", { class: "next-block" },
-            h("button", { class: "link", onclick: () => stationGo("projects", { pid: p.id, ptab: "overview" }) }, p.title),
-            h("ul", {}, p.next.map(x => h("li", {}, mdInline(x))))))
-            : h("p", { class: "muted" }, "Открытых пунктов нет. Их берём из раздела «Дальше» последней записи журнала проекта.")),
-        h("div", { class: "card pad" }, h("h2", {}, "Документы станции"),
-          ov.docs.map(d => h("button", { class: "file", onclick: () => openFileModal("doc", "", d.path) }, h("span", {}, d.path), h("span", { class: "muted" }, ago(d.mtime)))),
-          h("h2", { class: "mt" }, "Память оркестратора"),
-          h("p", { class: "muted small" }, "Что Claude помнит о вас и станции между разговорами (сессии в папке станции)."),
-          ov.memory.length ? ov.memory.map(d => h("button", { class: "file", onclick: () => openFileModal("memory", "", d.path) }, h("span", {}, d.path), h("span", { class: "muted" }, ago(d.mtime))))
-            : h("p", { class: "muted" }, "Пусто."))),
-    ];
-  }));
+  return h("span", { class: "mono" }, sha(p.git.commit), " ", p.git.clean ? h("span", { class: "muted" }, "· всё закоммичено")
+    : h("span", { class: "chip warn", title: (p.git.dirty || []).join("\n") }, "есть незакоммиченные изменения"));
 }
 
 // ---------- ПРОЕКТЫ
 function viewProjects() {
-  return h("main", { class: "ws" }, loading(async () => {
-    const ov = await loadOverview();
-    let list = [...ov.projects].sort((a, b) => (b.updated > a.updated ? 1 : -1));
-    if (!ST.pid && list.length) ST.pid = list[0].id;
-    const listBox = h("div", { class: "list" });
-    const q = h("input", { type: "text", placeholder: "Поиск проекта…", value: ST.pq, oninput: (e) => { ST.pq = e.target.value; fill(); } });
-    const filters = [["active", "Активные"], ["paused", "Пауза"], ["closed", "Закрытые"], ["all", "Все"]];
-    const chips = h("div", { class: "chips" }, filters.map(([k, l]) => h("button", { class: "chip" + (ST.pfilter === k ? " on" : ""), onclick: () => { ST.pfilter = k; render(); } }, l)));
-    function fill() {
-      const qq = ST.pq.toLowerCase();
-      const items = list.filter(p => (ST.pfilter === "all" || p.status === ST.pfilter) && (!qq || (p.title + " " + p.id + " " + p.client).toLowerCase().includes(qq)));
-      listBox.replaceChildren(...(items.length ? items.map(p => h("button", { class: "item" + (p.id === ST.pid ? " on" : ""), onclick: () => stationGo("projects", { pid: p.id }) },
-        h("div", { class: "row between" }, h("span", { class: "t" }, p.title), h("span", { class: "s" }, ago(p.updated))),
-        h("div", { class: "s" }, p.client || p.id),
-        h("div", { class: "row tags" }, p.lock ? h("span", { class: "chip info" }, "в работе") : null,
-          p.git && p.git.git && !p.git.clean ? h("span", { class: "chip warn" }, "изменения") : null,
-          p.checks.length && p.checks.some(c => !c.ok) ? h("span", { class: "chip bad" }, "проверки") : null,
-          p.next.length ? h("span", { class: "chip" }, `дальше: ${p.next.length}`) : null)))
-        : [h("div", { class: "empty" }, list.length ? "Ничего не найдено." : "Проектов пока нет.")]));
-    }
-    fill();
-    const side = h("div", { class: "card side" }, h("div", { class: "side-head" }, h("h2", {}, "Проекты"),
-      h("button", { class: "btn small", onclick: () => newProject() }, "+ Новый")), h("div", { class: "pad-s" }, q, chips), listBox);
-    const detail = ST.pid ? h("div", { class: "card detail" }, loading(() => projectDetail(ST.pid))) : h("div", { class: "card detail" }, h("p", { class: "muted" }, "Выберите проект."));
-    return [side, detail];
-  }));
+  const side = h("div", { class: "card side" },
+    h("div", { class: "side-head" }, h("h2", {}, "Проекты"), h("button", { class: "btn small", onclick: () => newProject() }, "+ Новый")),
+    cached("overview", getOverview, (ov) => projectList(ov)));
+  let detail;
+  if (ST.pid) detail = cached("project:" + ST.pid, () => getProject(ST.pid), projectDetail, { cls: "card detail" });
+  else detail = cached("overview", getOverview, (ov) => {
+    const first = ov.projects.find(p => p.status === "active") || ov.projects[0];
+    if (first) { setTimeout(() => stationGo("projects", { pid: first.id }), 0); return h("div"); }
+    return h("div", { class: "empty-state" }, h("h2", {}, "Проектов пока нет"),
+      h("p", { class: "muted" }, "Проект — это папка с кодом клиента. Библиотека знаний и доступы появятся в станции, в папке ничего не изменится."),
+      h("button", { class: "btn primary", onclick: () => newProject() }, "+ Новый проект"));
+  }, { cls: "card detail" });
+  return h("main", { class: "ws" }, side, detail);
 }
 
-async function projectDetail(id) {
-  const p = await loadProject(id);
+function projectList(ov) {
+  const list = [...ov.projects].sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  const box = h("div", { class: "list" });
+  const fill = () => {
+    const q = ST.pq.toLowerCase();
+    const items = list.filter(p => (ST.pfilter === "all" || p.status === ST.pfilter) && (!q || (p.title + " " + p.id + " " + p.client).toLowerCase().includes(q)));
+    box.replaceChildren(...(items.length ? items.map(p => h("button", {
+      class: "item" + (p.id === ST.pid ? " on" : ""), title: p.client || "",
+      onclick: () => { if (p.id !== ST.pid) stationGo("projects", { pid: p.id, kfile: null }); } },
+      h("span", { class: "t" }, p.title), p.lock ? h("span", { class: "dot", title: "в работе: " + p.lock.by }) : null))
+      : [h("div", { class: "empty" }, list.length ? "Ничего не найдено" : "Пусто")]));
+  };
+  fill();
+  const counts = { active: 0, paused: 0, closed: 0 }; list.forEach(p => { counts[p.status] = (counts[p.status] || 0) + 1; });
+  const filters = [["active", "Активные"], ["paused", "Пауза"], ["closed", "Закрытые"], ["all", "Все"]]
+    .filter(([k]) => k === "active" || k === "all" || counts[k]);
+  const chips = filters.length > 2 ? h("div", { class: "chips" }, filters.map(([k, l]) =>
+    h("button", { class: "chip" + (ST.pfilter === k ? " on" : ""), onclick: (e) => { ST.pfilter = k; e.target.parentNode.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c === e.target)); fill(); } }, l))) : null;
+  const search = list.length > 7 ? h("input", { type: "text", placeholder: "Найти проект", value: ST.pq, oninput: (e) => { ST.pq = e.target.value; fill(); } }) : null;
+  return [search || chips ? h("div", { class: "pad-s" }, search, chips) : null, box];
+}
+
+function projectDetail(p) {
+  setTimeout(() => prefetchFiles(p), 300);
   const g = S.groups.find(x => x.name === p.vault_group);
-  const tabs = [["overview", "Обзор"], ["journal", `Журнал · ${p.journal.length}`], ["knowledge", "Знания"],
-    ["access", `Доступы · ${g ? g.secrets.length : 0}`]];
-  const tabBody = ST.ptab === "journal" ? projJournal(p) : ST.ptab === "knowledge" ? projKnowledge(p)
+  const tabs = [["overview", "Обзор"], ["journal", "Журнал"], ["knowledge", "Знания"], ["access", "Доступы"]];
+  const body = ST.ptab === "journal" ? projJournal(p) : ST.ptab === "knowledge" ? projKnowledge(p)
     : ST.ptab === "access" ? projAccess(p, g) : projOverview(p);
   return [
-    h("div", { class: "row between" },
-      h("div", {}, h("h1", {}, p.title), h("div", { class: "row" }, h("code", {}, p.id), statusBadge(p.status), p.client ? h("span", { class: "muted" }, p.client) : null)),
-      h("div", { class: "row" }, h("button", { class: "btn small", onclick: () => { setDirty(false); stationGo("projects", {}); } }, "Обновить"))),
-    h("div", { class: "kv tight" },
-      h("div", {}, "Папка кода"), h("div", { class: "row" }, h("span", { class: "mono" }, p.folder || "—"), p.folder ? h("button", { class: "btn small ghost", onclick: () => copyText(p.folder) }, "копировать") : null),
-      h("div", {}, "Репозиторий"), h("div", {}, p.repo ? h("a", { href: p.repo, target: "_blank", rel: "noopener noreferrer" }, p.repo) : "—")),
-    h("nav", { class: "subtabs" }, tabs.map(([k, l]) => h("button", { class: ST.ptab === k ? "on" : "", onclick: () => stationGo("projects", { ptab: k }) }, l))),
-    tabBody,
+    h("div", { class: "phead" },
+      h("div", {}, h("h1", {}, p.title), h("div", { class: "row muted s" }, p.client || null, statusBadge(p.status))),
+      h("div", { class: "row muted s" }, p.folder ? h("button", { class: "btn small ghost mono", title: "Скопировать путь", onclick: () => copyText(p.folder) }, p.folder) : null,
+        p.repo ? h("a", { href: p.repo, target: "_blank", rel: "noopener noreferrer" }, "репозиторий ↗") : null)),
+    h("nav", { class: "subtabs" }, tabs.map(([k, l]) => h("button", { class: ST.ptab === k ? "on" : "", onclick: () => { if (ST.ptab !== k) stationGo("projects", { ptab: k }); } },
+      l, k === "journal" && p.journal.length ? h("span", { class: "cnt" }, p.journal.length) : null,
+      k === "access" && g ? h("span", { class: "cnt" }, g.secrets.length) : null))),
+    body,
   ];
 }
 
 function projOverview(p) {
-  const card = (title, ...kids) => h("div", { class: "card pad" }, h("h3", {}, title), ...kids);
+  const card = (title, ...kids) => h("section", { class: "card pad" }, h("h3", {}, title), ...kids);
   const checks = card("Проверки",
-    p.checks.length ? p.checks.map(c => h("div", { class: "line" }, h("div", { class: "row between" }, h("b", {}, c.name),
-      c.ok ? h("span", { class: "ok" }, `✓ пройдена для ${sha(p.git.commit)}`) : h("span", { class: "bad" }, c.stamp_commit ? `✗ последняя — для ${sha(c.stamp_commit)}` : "✗ не запускалась")),
-      h("div", { class: "mono s" }, c.cmd)))
+    p.checks.length ? p.checks.map(c => h("div", { class: "line row between" },
+      h("div", {}, h("b", {}, c.name), h("div", { class: "mono s muted" }, c.cmd)),
+      c.ok ? h("span", { class: "ok s" }, `✓ пройдена для ${sha(p.git.commit)}`) : h("span", { class: "bad s" }, c.stamp_commit ? `✗ последний раз — для ${sha(c.stamp_commit)}` : "✗ не запускалась")))
       : h("p", { class: "muted" }, "Проверок нет. Их задают в карточке проекта (Знания → Карточка)."),
-    p.checks.length ? h("button", { class: "btn", onclick: () => runJob({ kind: "check", id: p.id }, "Проверки " + p.title) }, "Запустить проверки") : null);
+    p.checks.length ? h("button", { class: "btn", onclick: () => runJob({ kind: "check", id: p.id }, "Проверки") }, "Запустить проверки") : null);
   const actions = card("Действия",
     Object.keys(p.gates).length ? Object.entries(p.gates).map(([name, gt]) => {
       const cfg = gt.cfg; const cond = [];
-      if (cfg.requires) cond.push("проверки: " + cfg.requires.join(", "));
-      if (cfg.clean) cond.push("без незакоммиченных изменений");
-      if (cfg.hours) cond.push("время: " + cfg.hours);
-      if (cfg.days) cond.push("дни: " + cfg.days.join(", "));
+      if (cfg.requires) cond.push("проверки " + cfg.requires.join(", "));
+      if (cfg.clean) cond.push("всё закоммичено");
+      if (cfg.hours) cond.push("время " + cfg.hours);
+      if (cfg.days) cond.push("дни " + cfg.days.join(", "));
       return h("div", { class: "line" },
-        h("div", { class: "row between" }, h("b", {}, name), gt.last ? h("span", { class: "muted s" }, `последний раз ${ago(gt.last.at)} · ${sha(gt.last.commit)} · ${gt.last.by || ""}`) : null),
-        h("div", {}, cfg.description || ""),
-        cond.length ? h("div", { class: "muted s" }, "Условия: " + cond.join("; ")) : null,
-        gt.fails.length ? h("ul", { class: "fails" }, gt.fails.map(f => h("li", {}, f))) : h("div", { class: "ok s" }, "✓ сейчас можно запускать"),
-        h("div", { class: "row" },
+        h("div", { class: "row between" }, h("b", {}, name), gt.last ? h("span", { class: "muted s" }, `${ago(gt.last.at)} · ${sha(gt.last.commit)}`) : null),
+        cfg.description ? h("div", { class: "s" }, cfg.description) : null,
+        cond.length ? h("div", { class: "muted s" }, "Нужно: " + cond.join(" · ")) : null,
+        gt.fails.length ? h("ul", { class: "fails" }, gt.fails.map(f => h("li", {}, f))) : null,
+        h("div", { class: "row mt-s" },
           h("button", { class: "btn small", onclick: () => runJob({ kind: "do", id: p.id, name, dry: true }, `Пробный запуск: ${name}`) }, "Пробный запуск"),
-          h("button", { class: "btn small primary", disabled: gt.fails.length ? true : null, onclick: () => confirmRun(p, name) }, "Выполнить…")));
-    }) : h("p", { class: "muted" }, "Действий нет."),
-    p.guard && p.guard.secrets ? h("p", { class: "muted s" }, `Доступы ${p.guard.secrets.join(", ")} выдаются только через: ${(p.guard.allow || ["do"]).map(x => "vault " + x).join(", ")}.`) : null);
+          h("button", { class: "btn small primary", disabled: gt.fails.length ? true : null, title: gt.fails.length ? "Сначала выполните условия" : null, onclick: () => confirmRun(p, name) }, "Выполнить…")));
+    }) : h("p", { class: "muted" }, "Действий нет."));
   const state = card("Сейчас",
-    h("div", { class: "line" }, "Код: ", gitBadge(p), p.git && p.git.dirty && p.git.dirty.length ? h("div", { class: "mono s muted" }, p.git.dirty.join("\n")) : null),
-    p.lock ? h("div", { class: "line" }, h("span", { class: "chip info" }, "в работе"), ` ${p.lock.by}`, p.lock.task ? ` — ${p.lock.task}` : "", h("span", { class: "muted s" }, ` с ${ago(p.lock.at)}`),
-      h("button", { class: "btn small", onclick: async () => { if (!confirm(`Снять занятость «${p.lock.by}»? Делайте это, только если исполнитель точно закончил.`)) return; await api("/api/station/release", { id: p.id }); stationGo("projects", {}); } }, "Освободить"))
-      : h("div", { class: "line muted" }, "Свободен — никто не работает над проектом."));
-  const next = card("Дальше", p.next.length ? h("ul", {}, p.next.map(x => h("li", {}, mdInline(x)))) : h("p", { class: "muted" }, "Открытых пунктов нет."));
-  const recent = card("Последние записи журнала",
-    p.journal.slice(0, 3).map(e => entryView(e)),
-    h("button", { class: "btn small", onclick: () => stationGo("projects", { ptab: "journal" }) }, "Весь журнал →"));
-  return h("div", { class: "cards" }, h("div", {}, state, checks, actions), h("div", {}, next, recent));
+    h("div", { class: "line" }, gitBadge(p)),
+    p.lock ? h("div", { class: "line row between" }, h("span", {}, h("span", { class: "chip info" }, "в работе"), ` ${p.lock.by}`, p.lock.task ? ` — ${p.lock.task}` : "", h("span", { class: "muted s" }, ` · ${ago(p.lock.at)}`)),
+      h("button", { class: "btn small", onclick: async () => { if (!confirm(`Снять занятость «${p.lock.by}»? Только если исполнитель точно закончил.`)) return; await api("/api/station/release", { id: p.id }); invalidate("project:" + p.id); invalidate("overview"); render(); } }, "Освободить"))
+      : h("div", { class: "line muted s" }, "Никто не работает над проектом"));
+  const next = p.next.length ? card("Дальше", h("ul", { class: "plain" }, p.next.map(x => h("li", {}, mdInline(x))))) : null;
+  const recent = p.journal.length ? card("Последнее в журнале", p.journal.slice(0, 2).map(entryView),
+    h("button", { class: "btn small ghost", onclick: () => stationGo("projects", { ptab: "journal" }) }, "Весь журнал →")) : null;
+  return h("div", { class: "cards" }, h("div", {}, state, next, recent), h("div", {}, checks, actions));
 }
 
 function entryView(e) {
-  return h("div", { class: "entry" }, h("div", { class: "row" }, h("b", {}, e.at), h("span", { class: "chip" + (e.by === "я" ? " info" : "") }, e.by || "—")), md(e.text));
+  return h("article", { class: "entry" }, h("div", { class: "row s" }, h("b", {}, e.at), h("span", { class: "chip" + (e.by === "я" ? " info" : "") }, e.by || "—")), md(e.text));
 }
 
 function projJournal(p) {
-  const ta = h("textarea", { placeholder: "Новая запись: что сделано, что решили, что дальше… (Markdown)", oninput: (e) => setDirty(!!e.target.value.trim()) });
+  const ta = h("textarea", { placeholder: "Новая запись: что сделано, что решили, что дальше…", oninput: (e) => setDirty(!!e.target.value.trim()) });
   const authors = [...new Set(p.journal.map(e => e.by).filter(Boolean))];
   let who = "";
-  const listEl = h("div");
-  const fillList = () => listEl.replaceChildren(...p.journal.filter(e => !who || e.by === who).map(entryView));
+  const listEl = h("div", { class: "card pad" });
+  const fillList = () => listEl.replaceChildren(...(p.journal.length ? p.journal.filter(e => !who || e.by === who).map(entryView) : [h("p", { class: "muted" }, "Записей пока нет")]));
   fillList();
-  const sel = h("select", { onchange: (e) => { who = e.target.value; fillList(); } }, h("option", { value: "" }, "все авторы"), authors.map(a => h("option", { value: a }, a)));
-  return h("div", {},
-    h("div", { class: "card pad compose" }, ta, h("div", { class: "row between" }, h("span", { class: "muted s" }, "Запись попадёт в журнал проекта с автором «я». Ctrl+Enter — записать."),
-      h("button", { class: "btn primary", onclick: save }, "Записать"))),
-    h("div", { class: "row between mt" }, h("span", { class: "muted" }, `${p.journal.length} записей`), sel),
-    listEl);
-  async function save() {
+  const save = async () => {
     if (!ta.value.trim()) return;
-    await api("/api/station/journal/add", { id: p.id, text: ta.value }); setDirty(false); toast("Записано"); stationGo("projects", {});
-  }
+    await api("/api/station/journal/add", { id: p.id, text: ta.value }); setDirty(false);
+    invalidate("project:" + p.id); invalidate("overview"); toast("Записано"); render();
+  };
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.ctrlKey) save(); });
+  return h("div", { class: "stack" },
+    h("div", { class: "card pad compose" }, ta, h("div", { class: "row between" }, h("span", { class: "muted s" }, "Ctrl+Enter — записать"),
+      h("button", { class: "btn primary", onclick: save }, "Записать"))),
+    authors.length > 1 ? h("div", { class: "row" }, h("span", { class: "muted s" }, "Автор:"),
+      h("select", { class: "inline", onchange: (e) => { who = e.target.value; fillList(); } }, h("option", { value: "" }, "все"), authors.map(a => h("option", { value: a }, a)))) : null,
+    listEl);
 }
 
 const KNOW_GROUPS = [
-  ["Основное", f => ["README.md", "rules.md"].includes(f), { "README.md": "Описание проекта", "rules.md": "Правила проекта" }],
+  ["О проекте", f => ["README.md", "rules.md"].includes(f), { "README.md": "Описание", "rules.md": "Правила" }],
   ["Заметки", f => f.startsWith("notes/"), {}],
-  ["Память Claude", f => f.startsWith("memory/"), {}],
-  ["Журнал (файлом)", f => f === "journal.md", { "journal.md": "journal.md" }],
-  ["Правила станции для проекта", f => f === "project.json" || f.startsWith("actions/"), { "project.json": "Карточка: проверки, действия, охрана" }],
+  ["Память Claude", f => f.startsWith("memory/"), { "memory/MEMORY.md": "Оглавление памяти" }],
+  ["Настройки проекта", f => f === "project.json" || f.startsWith("actions/") || f === "journal.md",
+    { "project.json": "Карточка: проверки, действия", "journal.md": "Журнал (файл)" }],
 ];
+const prettyName = (f) => /\.md$/i.test(f) ? f.replace(/^.*\//, "").replace(/\.md$/i, "").replace(/[-_]/g, " ") : f.replace(/^.*\//, "");
+// Заметки проекта подгружаем заранее — открываются мгновенно
+function prefetchFiles(p) {
+  for (const f of p.files) if (/\.md$/i.test(f.path) && f.size < 60000 && f.path !== "journal.md") {
+    const key = `file:project:${p.id}:${f.path}`;
+    if (!CACHE.has(key)) fetchShared(key, () => api("/api/station/file/read", { scope: "project", id: p.id, path: f.path })).catch(() => {});
+  }
+}
 function projKnowledge(p) {
   if (!ST.kfile || !p.files.some(f => f.path === ST.kfile)) ST.kfile = p.files.some(f => f.path === "README.md") ? "README.md" : (p.files[0] || {}).path;
-  const tree = h("div", { class: "tree" }, KNOW_GROUPS.map(([title, test, names]) => {
+  const tree = h("nav", { class: "tree" }, KNOW_GROUPS.map(([title, test, names]) => {
     const files = p.files.filter(f => test(f.path));
-    if (!files.length && !["Заметки"].includes(title)) return null;
+    if (!files.length && title !== "Заметки") return null;
     return h("div", { class: "grp" }, h("div", { class: "row between" }, h("span", { class: "gt" }, title),
-      title === "Заметки" ? h("button", { class: "btn small ghost", onclick: () => newNote(p) }, "+ заметка") : null),
-      files.map(f => h("button", { class: "file" + (f.path === ST.kfile ? " on" : ""), onclick: () => { if (guard()) { setDirty(false); ST.kfile = f.path; render(); } } },
-        h("span", {}, names[f.path] || f.path.replace(/^(notes|memory|actions)\//, "")), h("span", { class: "muted" }, ago(f.mtime)))));
+      title === "Заметки" ? h("button", { class: "btn small ghost", title: "Новая заметка", onclick: () => newNote(p) }, "+") : null),
+      files.map(f => h("button", { class: "file" + (f.path === ST.kfile ? " on" : ""), title: f.path, onclick: () => { if (f.path !== ST.kfile) stationGo("projects", { kfile: f.path }); } },
+        h("span", {}, names[f.path] || prettyName(f.path)))));
   }));
-  const viewer = ST.kfile ? fileView("project", p.id, ST.kfile, { onSaved: () => stationGo("projects", {}) }) : h("p", { class: "muted" }, "Файлов нет.");
-  return h("div", { class: "know" }, tree, h("div", { class: "viewer" }, viewer));
+  return h("div", { class: "know" }, tree, h("div", { class: "card pad viewer" }, ST.kfile ? fileView("project", p.id, ST.kfile, {
+    onSaved: () => { invalidate("project:" + p.id); invalidate("overview"); } }) : h("p", { class: "muted" }, "Файлов нет")));
 }
 function newNote(p) {
-  const name = h("input", { type: "text", placeholder: "например: idei-dlya-bloga", class: "mono" });
-  modal("Новая заметка", close => [h("label", { class: "f" }, h("span", {}, "Имя файла (латиница)"), name),
+  const name = h("input", { type: "text", placeholder: "Например: Идеи для блога" });
+  modal("Новая заметка", close => [h("label", { class: "f" }, h("span", {}, "Название"), name),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: async () => {
-      const n = translit(name.value) || "zametka";
-      const path = `notes/${n}.md`;
+      const n = translit(name.value) || "zametka"; const path = `notes/${n}.md`;
       await api("/api/station/file/save", { scope: "project", id: p.id, path, text: `# ${name.value || n}\n\n`, hash: null });
-      close(); ST.kfile = path; stationGo("projects", { ptab: "knowledge" });
+      close(); invalidate("project:" + p.id); stationGo("projects", { ptab: "knowledge", kfile: path });
     } }, "Создать"))]);
   setTimeout(() => name.focus(), 0);
 }
 
 function projAccess(p, g) {
-  if (!g) return h("div", { class: "pad" }, h("p", { class: "muted" }, `В сейфе нет группы доступов «${p.vault_group}».`),
+  if (!g) return h("div", { class: "card pad" }, h("p", { class: "muted" }, `В сейфе ещё нет доступов этого проекта.`),
     h("button", { class: "btn primary", onclick: () => editGroup(null) }, "Создать группу доступов"));
-  return h("div", {}, h("div", { class: "row between" }, h("p", { class: "muted" }, "Значения скрыты от нейросетей; они видят только названия."),
-    h("div", { class: "row" }, h("button", { class: "btn small", onclick: () => editGroup(g) }, "Свойства группы"),
+  return h("div", { class: "card pad" }, h("div", { class: "row between" }, h("p", { class: "muted s" }, "Значения скрыты от нейросетей — они видят только названия."),
+    h("div", { class: "row" }, h("button", { class: "btn small", onclick: () => editGroup(g) }, "Свойства"),
       h("button", { class: "btn small primary", onclick: () => editSecret(g, null) }, "+ Добавить доступ"))),
     g.secrets.length ? secretsTable(g) : h("p", { class: "muted" }, "Доступов пока нет."), claudeHint(g));
 }
 
 // ---------- просмотр и правка файла
 function fileView(scope, id, path, opts = {}) {
-  const box = h("div", { class: "fileview" }, h("p", { class: "muted" }, "Загрузка…"));
+  const key = `file:${scope}:${id}:${path}`;
   const policy = scope === "project" && (path === "project.json" || path.startsWith("actions/"));
   const isMd = /\.md$/i.test(path);
+  const box = h("div", { class: "fileview" });
   let cur = null;
-  async function show() {
-    cur = await api("/api/station/file/read", { scope, id, path });
-    setDirty(false);
+  const show = (data) => {
+    cur = data; ST.editing = false;
     const canDel = (scope === "project" && /^(notes|memory)\//.test(path)) || scope === "memory";
     let body;
     if (isMd) body = md(cur.text);
     else if (/\.json$/i.test(path)) { let t = cur.text; try { t = JSON.stringify(JSON.parse(cur.text), null, 2); } catch { } body = h("pre", { class: "code" }, t); }
     else body = h("pre", { class: "code" }, cur.text);
     box.replaceChildren(
-      h("div", { class: "fhead row between" }, h("div", {}, h("span", { class: "mono" }, path), h("span", { class: "muted s" }, `  изменён ${ago(cur.mtime)}`)),
-        h("div", { class: "row" }, canDel ? h("button", { class: "btn small danger", onclick: del }, "Удалить") : null,
-          h("button", { class: "btn small primary", onclick: edit }, "Изменить"))),
+      h("div", { class: "fhead row between" }, h("span", { class: "muted s" }, `изменён ${ago(cur.mtime)}`),
+        h("div", { class: "row" }, canDel ? h("button", { class: "btn small ghost danger", onclick: del }, "Удалить") : null,
+          h("button", { class: "btn small", onclick: edit }, "Изменить"))),
       policy ? h("div", { class: "note warn" }, path === "project.json"
-        ? "Карточка проекта: проверки, условия действий, охрана доступов. Это правила, по которым нейросети работают с проектом. Нейросеть сама их менять не может — только вы."
+        ? "Правила работы с проектом: проверки, условия выкладки, охрана доступов. Нейросеть сама их не меняет — только вы."
         : "Сценарий действия: запускается через «vault do» с доступами из сейфа. Меняйте осознанно.") : null,
       body);
-  }
+  };
   function edit() {
+    ST.editing = true;
     const ta = h("textarea", { class: "editor", spellcheck: isMd ? "true" : "false" }); ta.value = cur.text;
     const err = h("div", { class: "err" });
+    const cancel = () => { if (!ST.dirty || confirm("Отменить изменения?")) { setDirty(false); show(cur); } };
     const save = async () => {
       try {
         const r = await api("/api/station/file/save", { scope, id, path, text: ta.value, hash: cur.hash });
-        cur.hash = r.hash; setDirty(false); toast("Сохранено"); if (opts.onSaved) opts.onSaved(); else show();
+        const data = { ...cur, text: ta.value, hash: r.hash, mtime: r.mtime };
+        CACHE.set(key, { data, s: JSON.stringify(data), at: Date.now() });
+        setDirty(false); toast("Сохранено"); show(data); if (opts.onSaved) opts.onSaved();
       } catch (x) { err.textContent = x.message; }
     };
     ta.addEventListener("input", () => setDirty(ta.value !== cur.text));
     ta.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
       if (e.key === "Tab") { e.preventDefault(); const s = ta.selectionStart; ta.setRangeText("  ", s, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); }
-      if (e.key === "Escape" && (!ST.dirty || confirm("Отменить изменения?"))) { setDirty(false); show(); }
+      if (e.key === "Escape") { e.stopPropagation(); cancel(); }
     });
     box.replaceChildren(
-      h("div", { class: "fhead row between" }, h("span", { class: "mono" }, path, " — правка"),
-        h("div", { class: "row" }, h("span", { class: "muted s" }, "Ctrl+S — сохранить, Esc — отмена"),
-          h("button", { class: "btn small", onclick: () => { if (!ST.dirty || confirm("Отменить изменения?")) { setDirty(false); show(); } } }, "Отмена"),
-          h("button", { class: "btn small primary", onclick: save }, "Сохранить"))),
+      h("div", { class: "fhead row between" }, h("span", { class: "muted s" }, "Ctrl+S — сохранить · Esc — отмена"),
+        h("div", { class: "row" }, h("button", { class: "btn small", onclick: cancel }, "Отмена"), h("button", { class: "btn small primary", onclick: save }, "Сохранить"))),
       err, ta);
     setTimeout(() => ta.focus(), 0);
   }
   async function del() {
-    if (!confirm(`Удалить ${path}? Вернуть можно из истории git станции, если файл был закоммичен.`)) return;
-    await api("/api/station/file/delete", { scope, id, path }); toast("Удалено"); if (opts.onSaved) opts.onSaved();
+    if (!confirm(`Удалить «${prettyName(path)}»? Вернуть можно из истории git станции.`)) return;
+    await api("/api/station/file/delete", { scope, id, path }); CACHE.delete(key); toast("Удалено");
+    if (scope === "project") { invalidate("project:" + id); ST.kfile = null; render(); } else if (opts.onSaved) opts.onSaved();
   }
-  show().catch(e => box.replaceChildren(h("p", { class: "err" }, e.message)));
+  const hit = CACHE.get(key);
+  let shown = hit ? hit.s : null;
+  if (hit) show(hit.data); else box.append(h("div", { class: "skeleton" }));
+  if (!hit || Date.now() - hit.at > FRESH_MS) {
+    fetchShared(key, () => api("/api/station/file/read", { scope, id, path })).then(() => {
+      const cur = CACHE.get(key);
+      if (cur && cur.s !== shown && box.isConnected && !ST.editing) { shown = cur.s; show(cur.data); }
+    }).catch(e => { if (!hit) box.replaceChildren(h("p", { class: "err" }, e.message)); });
+  }
   return box;
 }
-function openFileModal(scope, id, path) {
-  modal(path, close => [fileView(scope, id, path, {}), h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => { if (guard()) { setDirty(false); close(); } } }, "Закрыть"))], "wide");
+function openFileModal(scope, id, path, title) {
+  modal(title || path, close => [fileView(scope, id, path, {}), h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => { if (guard()) { setDirty(false); ST.editing = false; close(); } } }, "Закрыть"))], "wide");
 }
 
 // ---------- запуск проверок и действий
 function confirmRun(p, name) {
   const cfg = p.gates[name].cfg;
   modal(`Выполнить «${name}»?`, close => [
-    h("p", {}, cfg.description || ""),
+    cfg.description ? h("p", {}, cfg.description) : null,
     h("p", {}, "Проект: ", h("b", {}, p.title), ", коммит ", h("span", { class: "mono" }, sha(p.git.commit)), "."),
     h("div", { class: "note warn" }, "Это настоящий запуск: он может изменить сервер клиента. Сначала можно сделать «Пробный запуск»."),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"),
@@ -403,7 +404,7 @@ async function runJob(body, title) {
   const status = h("div", { class: "muted" }, "Выполняется…");
   let open = true;
   modal(title, close => [status, pre, h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Закрыть"))], "wide",
-    () => { open = false; if (S.tab === "projects" || S.tab === "station" || S.tab === "skills") render(); });
+    () => { open = false; invalidate("project:"); invalidate("overview"); render(); });
   (async function poll() {
     if (!open) return;
     try {
@@ -416,107 +417,129 @@ async function runJob(body, title) {
 }
 function newProject(pre = {}) {
   const title = h("input", { type: "text", value: pre.title || "", placeholder: "Например: Интернет-магазин Acme" });
-  const id = h("input", { type: "text", class: "mono", value: pre.id || "", placeholder: "acme-shop" });
-  let touched = !!pre.id;
-  id.addEventListener("input", () => { touched = true; id.value = id.value.toLowerCase().replace(/[^a-z0-9_-]/g, "-"); });
-  title.addEventListener("input", () => { if (!touched) id.value = translit(title.value); });
   const client = h("input", { type: "text", placeholder: "Кто заказчик" });
   const folder = h("input", { type: "text", class: "mono", value: pre.folder || "", placeholder: "C:\\Projects\\acme-shop" });
+  const err = h("div", { class: "err" });
   modal("Новый проект", close => [
-    h("p", { class: "muted" }, "Папка с кодом должна уже существовать (клон репозитория или скачанный код). В ней ничего не появится: библиотека проекта создаётся в станции, доступы — в сейфе."),
-    h("label", { class: "f" }, h("span", {}, "Название"), title), h("label", { class: "f" }, h("span", {}, "Код (латиницей)"), id),
-    h("label", { class: "f" }, h("span", {}, "Клиент"), client), h("label", { class: "f" }, h("span", {}, "Папка с кодом"), folder),
+    h("p", { class: "muted s" }, "Папка с кодом должна уже существовать. В ней ничего не появится: библиотека проекта создаётся в станции, доступы — в сейфе."),
+    h("label", { class: "f" }, h("span", {}, "Название"), title), h("label", { class: "f" }, h("span", {}, "Клиент"), client),
+    h("label", { class: "f" }, h("span", {}, "Папка с кодом"), folder), err,
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: async () => {
-      close(); await runJob({ kind: "init", id: id.value, folder: folder.value, title: title.value, client: client.value }, "Новый проект");
-      ST.pid = id.value; await reload();
+      const id = pre.id || translit(title.value);
+      if (!id) return (err.textContent = "Напишите название");
+      close(); await runJob({ kind: "init", id, folder: folder.value, title: title.value, client: client.value }, "Новый проект");
+      ST.pid = id; await reload();
     } }, "Создать"))]);
   setTimeout(() => title.focus(), 0);
 }
 
 // ---------- СКИЛЫ И АГЕНТЫ
 function viewSkills() {
-  return h("main", { class: "ws" }, loading(async () => {
-    const ov = await loadOverview();
-    const all = [...ov.skills.map(s => ({ ...s, kind: "skill" })), ...ov.agents.map(a => ({ ...a, kind: "agent" }))];
-    if (!ST.sk && all.length) ST.sk = { kind: all[0].kind, id: all[0].id };
-    const cur = all.find(x => ST.sk && x.kind === ST.sk.kind && x.id === ST.sk.id);
-    const item = (x) => h("button", { class: "item" + (cur === x ? " on" : ""), onclick: () => stationGo("skills", { sk: { kind: x.kind, id: x.id } }) },
-      h("div", { class: "row between" }, h("span", { class: "t" }, x.name), x.synced ? h("span", { class: "chip ok", title: "подключён к Claude" }, "Claude") : h("span", { class: "chip warn", title: "не подключён: «Подключить к Claude»" }, "не подкл.")),
-      h("div", { class: "s clamp" }, x.description));
-    const side = h("div", { class: "card side" },
-      h("div", { class: "side-head" }, h("h2", {}, "Скилы"), h("button", { class: "btn small", onclick: () => newItem("skill") }, "+ Скил")),
-      h("p", { class: "muted small pad-s" }, "«Как делать»: порядок действий, проверки, шаблоны. Нейросеть подгружает скил, когда задача подходит под его описание."),
-      h("div", { class: "list" }, ov.skills.length ? ov.skills.map(s => item(all.find(x => x.kind === "skill" && x.id === s.id))) : h("div", { class: "empty" }, "Скилов нет.")),
-      h("div", { class: "side-head" }, h("h2", {}, "Агенты"), h("button", { class: "btn small", onclick: () => newItem("agent") }, "+ Агент")),
-      h("p", { class: "muted small pad-s" }, "Роли: кто и зачем выполняет задачу (проверяющий, автор статей…). Им оркестратор раздаёт задачи."),
-      h("div", { class: "list" }, ov.agents.length ? ov.agents.map(a => item(all.find(x => x.kind === "agent" && x.id === a.id))) : h("div", { class: "empty" }, "Агентов пока нет.")),
-      h("div", { class: "pad-s" }, h("button", { class: "btn", style: "width:100%", onclick: () => runJob({ kind: "sync" }, "Подключение к Claude") }, "Подключить всё к Claude")));
-    let detail;
-    if (!cur) detail = h("div", { class: "card detail" }, h("p", { class: "muted" }, "Выберите скил или агента."));
-    else {
-      const files = cur.kind === "skill" ? cur.files : [cur.id];
-      const fpath = cur.kind === "skill" ? (ST.skfile && files.includes(ST.skfile) ? ST.skfile : "SKILL.md") : cur.id;
-      detail = h("div", { class: "card detail" },
-        h("div", { class: "row between" }, h("div", {}, h("h1", {}, cur.name), h("div", { class: "row" }, h("span", { class: "chip" }, cur.kind === "skill" ? "скил" : "агент"),
-          cur.synced ? h("span", { class: "chip ok" }, "подключён к Claude") : h("span", { class: "chip warn" }, "не подключён к Claude"),
-          h("span", { class: "muted s" }, `изменён ${ago(cur.mtime)}`)))),
-        h("div", { class: "note" }, h("b", {}, "Когда применяется: "), cur.description || "—"),
-        cur.kind === "skill" && files.length > 1 ? h("nav", { class: "subtabs" }, files.map(f => h("button", { class: f === fpath ? "on" : "", onclick: () => stationGo("skills", { sk: ST.sk, skfile: f }) }, f))) : null,
-        fileView(cur.kind, cur.kind === "skill" ? cur.id : "", fpath, { onSaved: () => stationGo("skills", {}) }),
-        h("p", { class: "muted s mt" }, "Файл: ", h("span", { class: "mono" }, cur.path), cur.synced ? "" : " · чтобы Claude увидел изменения, нажмите «Подключить всё к Claude»."));
-    }
-    return [side, detail];
-  }));
+  const side = h("div", { class: "card side" }, cached("overview", getOverview, (ov) => skillList(ov)));
+  const detail = cached("overview", getOverview, (ov) => skillDetail(ov), { cls: "card detail" });
+  return h("main", { class: "ws" }, side, detail);
+}
+function skillItems(ov) { return ST.skind === "skill" ? ov.skills : ov.agents; }
+function skillList(ov) {
+  const items = skillItems(ov);
+  if (!ST.sk && items[0]) ST.sk = items[0].id;  // выбор не сбрасываем: свежий список может прийти чуть позже
+  const box = h("div", { class: "list" });
+  const fill = () => {
+    const q = ST.sq.toLowerCase();
+    const xs = items.filter(x => !q || (x.title + " " + x.description).toLowerCase().includes(q));
+    box.replaceChildren(...(xs.length ? xs.map(x => h("button", { class: "item" + (x.id === ST.sk ? " on" : ""), title: x.description,
+      onclick: () => { if (x.id !== ST.sk) stationGo("skills", { sk: x.id, skfile: null }); } },
+      h("span", { class: "t" }, x.title), x.synced ? null : h("span", { class: "dot warn", title: "Claude пока не видит" })))
+      : [h("div", { class: "empty" }, items.length ? "Ничего не найдено" : ST.skind === "skill" ? "Скилов пока нет" : "Агентов пока нет")]));
+  };
+  fill();
+  return [
+    h("div", { class: "seg" },
+      h("button", { class: ST.skind === "skill" ? "on" : "", onclick: () => stationGo("skills", { skind: "skill", sk: null, skfile: null }) }, "Скилы ", h("span", { class: "cnt" }, ov.skills.length)),
+      h("button", { class: ST.skind === "agent" ? "on" : "", onclick: () => stationGo("skills", { skind: "agent", sk: null, skfile: null }) }, "Агенты ", h("span", { class: "cnt" }, ov.agents.length))),
+    h("div", { class: "pad-s row" }, items.length > 7 ? h("input", { type: "text", placeholder: "Найти", value: ST.sq, oninput: (e) => { ST.sq = e.target.value; fill(); } }) : null,
+      h("button", { class: "btn small", style: "margin-left:auto", onclick: () => newItem(ST.skind) }, ST.skind === "skill" ? "+ Скил" : "+ Агент")),
+    box];
+}
+function skillDetail(ov) {
+  const items = skillItems(ov);
+  const cur = items.find(x => x.id === ST.sk) || items[0];
+  if (!cur) return h("div", { class: "empty-state" },
+    h("h2", {}, ST.skind === "skill" ? "Скилов пока нет" : "Агентов пока нет"),
+    h("p", { class: "muted" }, ST.skind === "skill" ? "Скил — это инструкция «как делать»: порядок действий, проверки, шаблоны. Нейросеть берёт его сама, когда задача подходит под описание."
+      : "Агент — это роль: кто и зачем выполняет задачу (проверяющий, автор статей…). Оркестратор раздаёт задачи агентам."),
+    h("button", { class: "btn primary", onclick: () => newItem(ST.skind) }, ST.skind === "skill" ? "+ Скил" : "+ Агент"));
+  const isSkill = ST.skind === "skill";
+  const files = isSkill ? cur.files : [cur.id];
+  const fpath = isSkill ? (ST.skfile && files.includes(ST.skfile) ? ST.skfile : "SKILL.md") : cur.id;
+  return [
+    h("div", { class: "phead" }, h("div", {}, h("h1", {}, cur.title), h("div", { class: "row muted s" }, h("span", { class: "mono" }, cur.name),
+      cur.synced ? h("span", {}, "· Claude видит") : h("span", { class: "chip warn" }, "Claude пока не видит — сохраните любую правку")))),
+    h("div", { class: "note" }, h("b", {}, "Когда применяется: "), cur.description || "—"),
+    isSkill && files.length > 1 ? h("nav", { class: "subtabs" }, files.map(f => h("button", { class: f === fpath ? "on" : "", onclick: () => stationGo("skills", { skfile: f }) }, f))) : null,
+    fileView(ST.skind, isSkill ? cur.id : "", fpath, { onSaved: () => { invalidate("overview"); } }),
+  ];
 }
 function newItem(kind) {
-  const name = h("input", { type: "text", class: "mono", placeholder: kind === "skill" ? "client-report" : "reviewer" });
-  name.addEventListener("input", () => { name.value = name.value.toLowerCase().replace(/[^a-z0-9_-]/g, "-"); });
-  const desc = h("textarea", { style: "min-height:70px;font-family:inherit;font-size:14px",
-    placeholder: kind === "skill" ? "Когда применять: «Еженедельный отчёт клиенту… Используй, когда пользователь просит отчёт для клиента»" : "Кто это и для каких задач: «Проверяет изменения: тесты, дифф, прод…»" });
+  const title = h("input", { type: "text", placeholder: kind === "skill" ? "Например: Отчёт клиенту" : "Например: Проверяющий" });
+  const desc = h("textarea", { style: "min-height:80px;font-family:inherit;font-size:14px",
+    placeholder: kind === "skill" ? "Когда применять: «Еженедельный отчёт клиенту по журналу проекта. Используй, когда просят отчёт для клиента»" : "Кто это и для каких задач: «Проверяет изменения: тесты, дифф, прод»" });
   const err = h("div", { class: "err" });
   modal(kind === "skill" ? "Новый скил" : "Новый агент", close => [
-    h("label", { class: "f" }, h("span", {}, "Имя (латиница)"), name),
-    h("label", { class: "f" }, h("span", {}, "Описание — по нему нейросеть решает, когда это применять"), desc), err,
+    h("label", { class: "f" }, h("span", {}, "Название — коротко, по-русски"), title),
+    h("label", { class: "f" }, h("span", {}, "Когда применять — по этому описанию нейросеть решает, брать ли его"), desc), err,
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: async () => {
-      try { const r = await api("/api/station/new", { kind, name: name.value, description: desc.value }); close();
-        stationGo("skills", { sk: { kind, id: kind === "skill" ? r.id : r.path } }); toast("Создано из шаблона — допишите инструкцию"); }
+      try { const r = await api("/api/station/new", { kind, title: title.value, description: desc.value }); close();
+        invalidate("overview"); stationGo("skills", { skind: kind, sk: r.id, skfile: null }); toast("Создано из шаблона — допишите инструкцию"); }
       catch (x) { err.textContent = x.message; }
     } }, "Создать"))]);
-  setTimeout(() => name.focus(), 0);
+  setTimeout(() => title.focus(), 0);
+}
+
+// ---------- документы станции (в настройках)
+function stationSettingsCard() {
+  return h("div", { class: "card section" }, h("h2", {}, "Станция: документы и память"),
+    cached("overview", getOverview, (ov) => [
+      h("p", { class: "muted s" }, "Документы — как устроена станция и как работает оркестратор. Память — что Claude помнит о вас и станции между разговорами."),
+      h("div", { class: "files2" },
+        h("div", {}, h("div", { class: "gt" }, "Документы"), ov.docs.map(d => h("button", { class: "file", onclick: () => openFileModal("doc", "", d.path) }, h("span", {}, d.path)))),
+        h("div", {}, h("div", { class: "gt" }, "Память оркестратора"), ov.memory.length ? ov.memory.map(d => h("button", { class: "file", onclick: () => openFileModal("memory", "", d.path) }, h("span", {}, prettyName(d.path))))
+          : h("p", { class: "muted" }, "Пусто"))),
+    ]));
 }
 
 // ---------- поиск
 function openSearch() {
-  const q = h("input", { type: "text", placeholder: "Что ищем: слово из заметки, журнала, скила, правила…" });
-  const res = h("div", { class: "results" }, h("p", { class: "muted" }, "Ищет по библиотекам всех проектов, скилам, агентам, документам и памяти станции."));
-  let t;
-  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(go, 250); });
+  if (!(S.state && S.state.authed)) return;
+  const q = h("input", { type: "text", placeholder: "Слово из заметки, журнала, правила, скила…" });
+  const res = h("div", { class: "results" }, h("p", { class: "muted s" }, "Ищет по библиотекам всех проектов, скилам, агентам, документам и памяти."));
+  let t, closeFn;
+  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(go, 200); });
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") { const first = res.querySelector("button.hit"); if (first) first.click(); } });
   async function go() {
     if (q.value.trim().length < 2) return;
     const r = await api("/api/station/search", { q: q.value });
-    if (!r.results.length) return res.replaceChildren(h("p", { class: "muted" }, "Ничего не найдено."));
+    if (!r.results.length) return res.replaceChildren(h("p", { class: "muted" }, "Ничего не найдено"));
     res.replaceChildren(...r.results.map(x => h("button", { class: "hit", onclick: () => openHit(x) },
-      h("div", { class: "row" }, h("span", { class: "chip" }, { project: "проект " + x.id, skill: "скил " + x.id, agent: "агент", doc: "документ", memory: "память" }[x.scope]),
-        h("span", { class: "mono s" }, `${x.path}:${x.line}`)),
-      h("div", { class: "s" }, x.snippet))));
+      h("div", { class: "row s muted" }, { project: "проект " + x.id, skill: "скил", agent: "агент", doc: "документ", memory: "память" }[x.scope], " · ", prettyName(x.path)),
+      h("div", {}, x.snippet))));
   }
-  let closeFn;
   function openHit(x) {
     if (!guard()) return;
     closeFn();
     if (x.scope === "project") stationGo("projects", { pid: x.id, ptab: x.path === "journal.md" ? "journal" : "knowledge", kfile: x.path });
-    else if (x.scope === "skill") stationGo("skills", { sk: { kind: "skill", id: x.id }, skfile: x.path });
-    else if (x.scope === "agent") stationGo("skills", { sk: { kind: "agent", id: x.path } });
+    else if (x.scope === "skill") stationGo("skills", { skind: "skill", sk: x.id, skfile: x.path });
+    else if (x.scope === "agent") stationGo("skills", { skind: "agent", sk: x.path });
     else openFileModal(x.scope, "", x.path);
   }
-  modal("Поиск по станции", close => { closeFn = close; return [q, res]; }, "wide");
+  modal("Поиск", close => { closeFn = close; return [q, res]; }, "wide");
   setTimeout(() => q.focus(), 0);
 }
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && S.state && S.state.authed) { e.preventDefault(); openSearch(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openSearch(); }
 });
-// Нейросети меняют файлы, пока вы смотрите: при возвращении на вкладку — свежие данные (если нет несохранённых правок)
+// Нейросети меняют файлы, пока вас нет: при возвращении на вкладку — тихо сверить данные (без правок в процессе)
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !ST.dirty && S.state && S.state.authed && ["station", "projects", "skills"].includes(S.tab)
+  if (document.visibilityState === "visible" && !ST.editing && S.state && S.state.authed && ["projects", "skills"].includes(S.tab)
     && !document.getElementById("modal-root").children.length) render();
 });

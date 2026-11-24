@@ -54,6 +54,8 @@ description: {description}
 station: true
 ---
 
+# {title}
+
 Ты — {title}. Отвечаешь пользователю по-русски.
 
 ## Задача
@@ -168,11 +170,18 @@ def _summary(p: dict, groups: dict) -> dict:
 
 
 def overview(groups: dict) -> dict:
+    sk, ag = skills_list(), agents_list()
+    if not all(x["synced"] for x in sk + ag):  # подключить к Claude то, что ещё не подключено (без кнопок)
+        try:
+            sync_claude()
+            sk, ag = skills_list(), agents_list()
+        except OSError:
+            pass
     projects = [_summary(p, groups) for p in station.all_projects()]
     known = {x["vault_group"] for x in projects}
     orphan = [{"name": n, "title": g["title"], "group_id": g["id"], "folder": g.get("folder", ""), "secrets": g["secrets"],
                "status": g["status"]} for n, g in groups.items() if n not in known and g["section"] == "project"]
-    return {"projects": projects, "orphan_groups": orphan, "skills": skills_list(), "agents": agents_list(),
+    return {"projects": projects, "orphan_groups": orphan, "skills": sk, "agents": ag,
             "docs": _tree(station.root(), ["docs"]) + [x for x in _tree(station.root(), [""]) if x["path"] in ("AGENTS.md", "README.md")],
             "memory": _tree(station.root() / "memory", [""]) if (station.root() / "memory").is_dir() else [],
             "station": str(station.root())}
@@ -190,7 +199,7 @@ def project_detail(pid: str, groups: dict, err) -> dict:
     gates = {}
     for name, cfg in (p.get("actions") or {}).items():
         try:
-            fails = station.gate_failures(p, name, "интерфейс")
+            fails = station.gate_failures(p, name, "интерфейс", s["git"] if s["git"].get("git") else None)
         except station.StationError as e:
             fails = [str(e)]
         gates[name] = {"cfg": cfg, "fails": fails, "last": s["actions_done"].get(name)}
@@ -229,17 +238,47 @@ def agents_list() -> list[dict]:
     return out
 
 
-def new_item(kind: str, name: str, description: str, err) -> dict:
-    if not NAME_RE.match(name or ""):
-        raise err(400, "имя: латиница в нижнем регистре, цифры, - и _ (например client-report)")
+_TR = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+               ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u",
+                "f", "h", "c", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+def slug(title: str) -> str:
+    s = "".join(_TR.get(c, c) for c in (title or "").lower())
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:60]
+
+
+def sync_claude() -> None:
+    """Скилы станции видны Claude через связанные папки (правка сразу видна), агенты — копией (обновляем при сохранении)."""
+    home = _claude_home()
+    (home / "skills").mkdir(parents=True, exist_ok=True)
+    for s in station.skills():
+        src = Path(s["path"]).parent
+        dst = home / "skills" / src.name
+        if not dst.exists():
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(src)], capture_output=True,
+                           creationflags=station.NO_WINDOW, check=False)
+    (home / "agents").mkdir(parents=True, exist_ok=True)
+    for a in station.agents():
+        src = Path(a["path"])
+        dst = home / "agents" / src.name
+        if not dst.exists() or "station: true" in dst.read_text("utf-8", "replace"):
+            dst.write_text(src.read_text("utf-8"), "utf-8")
+
+
+def new_item(kind: str, title: str, description: str, err) -> dict:
+    title = " ".join((title or "").split())
+    name = slug(title)
+    if not title or not NAME_RE.match(name or ""):
+        raise err(400, "напишите короткое название, например «Отчёт клиенту»")
     description = " ".join((description or "").split()) or "Когда применять: …"
-    title = name.replace("-", " ").replace("_", " ")
     if kind == "skill":
         d = station.root() / "skills" / name
         if d.exists():
             raise err(400, f"скил {name} уже есть")
         d.mkdir(parents=True)
         (d / "SKILL.md").write_text(SKILL_TPL.format(name=name, description=description, title=title), "utf-8")
+        sync_claude()
         return {"scope": "skill", "id": name, "path": "SKILL.md"}
     if kind == "agent":
         f = station.root() / "agents" / f"{name}.md"
@@ -247,7 +286,8 @@ def new_item(kind: str, name: str, description: str, err) -> dict:
             raise err(400, f"агент {name} уже есть")
         f.parent.mkdir(exist_ok=True)
         f.write_text(AGENT_TPL.format(name=name, description=description, title=title), "utf-8")
-        return {"scope": "agent", "id": "", "path": f.name}
+        sync_claude()
+        return {"scope": "agent", "id": f.name, "path": f.name}
     raise err(400, "неизвестный тип")
 
 
@@ -286,6 +326,8 @@ def save_file(scope: str, ident: str, rel: str, text: str, prev_hash: str | None
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
+    if scope in ("skill", "agent"):
+        sync_claude()  # Claude сразу видит правку
     return {"ok": True, "hash": _sha(text), "mtime": _mtime(f)}
 
 
@@ -451,7 +493,7 @@ def handle(path: str, body: dict, err, groups: dict) -> dict:
             raise err(400, str(e))
         return {"ok": True}
     if sub == "new":
-        return new_item(body.get("kind", ""), body.get("name", ""), body.get("description", ""), err)
+        return new_item(body.get("kind", ""), body.get("title", ""), body.get("description", ""), err)
     if sub == "search":
         return {"results": search(body.get("q", ""))}
     if sub == "run":

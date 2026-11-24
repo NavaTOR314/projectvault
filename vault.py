@@ -1081,7 +1081,9 @@ def c_context(a):
     if a.prompt_hook:  # UserPromptSubmit: «контекст», «сбросим контекст» → сначала ретроспектива
         try:
             data = _hook_input()
-            if RETRO_TRIGGER.search(data.get("prompt", "")):
+            prompt = data.get("prompt", "").strip()
+            # только короткая отдельная команда («контекст», «давай сбросим контекст»), а не упоминание в длинном тексте
+            if len(prompt.split()) <= 6 and len(prompt) <= 60 and RETRO_TRIGGER.search(prompt):
                 skill = station.root() / "skills" / "session-retro" / "SKILL.md"
                 text = ("Пользователь собирается очистить сессию (не сжать, а стереть). Прежде чем ответить, проведи "
                         f"ретроспективу этой сессии по скилу session-retro ({skill}). Транскрипт сессии: "
