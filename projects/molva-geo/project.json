@@ -4,9 +4,28 @@
   "client": "Молва (molvageo.ru)",
   "status": "active",
   "folder": "C:\\Projects\\molva_geo",
-  "repo": "",
+  "repo": "https://github.com/NavaTOR314/molva",
   "vault_group": "molva-geo",
-  "checks": {},
-  "actions": {},
-  "guard": {}
+  "checks": {
+    "unit": "php tests/unit.php",
+    "smoke": "php tests/smoke.php"
+  },
+  "actions": {
+    "deploy": {
+      "run": "deploy.py",
+      "requires": ["unit", "smoke"],
+      "clean": true,
+      "secrets": ["SFTP", "DEPLOY_KEY"],
+      "description": "выложить изменения кода сайта на прод molvageo.ru (сверка прода, копия, заливка, проверка)"
+    },
+    "prod-check": {
+      "run": "prod_check.py",
+      "secrets": ["SFTP", "DEPLOY_KEY"],
+      "description": "сверить прод с выложенным коммитом и проверить здоровье сайта (ничего не меняет)"
+    }
+  },
+  "guard": {
+    "secrets": ["SFTP", "DEPLOY_KEY"],
+    "allow": ["do", "ssh"]
+  }
 }
