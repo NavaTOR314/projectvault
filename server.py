@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import station_api
 import vault_core as core
 
 STATIC = core.APP_DIR / "ui"
@@ -208,6 +209,13 @@ def ui_api(path: str, body: dict, handler: "Handler") -> dict:
     if not V.session_ok(handler.cookie()):
         raise ApiError(401, "Сейф заблокирован")
     V.touch()
+
+    if path.startswith("/api/station/"):  # станция: файлы и запуск — без блокировки сейфа (команды vault сами ходят в сервер)
+        with V.lock:
+            groups = {g["name"]: {"id": g["id"], "title": g["title"], "section": g["section"], "status": g["status"],
+                                  "folder": g.get("folder", ""), "secrets": [s["name"] for s in g["secrets"]]}
+                      for g in V.data["groups"]}
+        return station_api.handle(path, body, ApiError, groups)
 
     with V.lock:
         d = V.data

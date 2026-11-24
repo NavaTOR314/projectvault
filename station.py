@@ -140,6 +140,30 @@ def note_add(p: dict, text: str, by: str = "") -> None:
         fh.write(head + text + "\n")
 
 
+def journal_entries(p: dict) -> list[dict]:
+    """Записи журнала, новые сверху: {at, by, text}."""
+    f = Path(p["_dir"]) / "journal.md"
+    if not f.is_file():
+        return []
+    out = []
+    for part in re.split(r"(?m)^(?=## \d{4}-\d{2}-\d{2})", f.read_text("utf-8")):
+        if not part.startswith("## "):
+            continue
+        head, _, body = part.partition("\n")
+        m = re.match(r"## (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)(?:\s*·\s*(.+))?", head.strip())
+        out.append({"at": m[1] if m else head[3:].strip(), "by": (m[2] or "").strip() if m else "", "text": body.strip()})
+    return list(reversed(out))
+
+
+def next_items(p: dict) -> list[str]:
+    """Открытые пункты из последней записи журнала с разделом «Дальше»."""
+    for e in journal_entries(p):
+        m = re.search(r"\*\*Дальше:?\*\*:?\s*\n((?:\s*[-*] .+\n?)+)", e["text"])
+        if m:
+            return [re.sub(r"^\s*[-*]\s+", "", ln).strip() for ln in m.group(1).splitlines() if ln.strip()]
+    return []
+
+
 def journal_tail(p: dict, n: int = 10) -> str:
     f = Path(p["_dir"]) / "journal.md"
     if not f.is_file():

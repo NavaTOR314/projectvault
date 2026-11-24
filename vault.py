@@ -1270,6 +1270,8 @@ def _write_marked(path: Path, block: str) -> None:
 
 def c_sync(a):
     home = Path.home()
+    # память Claude для сессий в папке станции (оркестратор) — тоже в станции: <станция>/memory
+    out("  станция: " + link_claude_memory({"_dir": str(station.root()), "folder": str(station.root())}))
     sk_dir = home / ".claude" / "skills"
     sk_dir.mkdir(parents=True, exist_ok=True)
     for s in station.skills():

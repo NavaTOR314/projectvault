@@ -173,6 +173,66 @@ try:
     check("DO ['SFTP'" in o, "vault do получает охраняемый доступ")
     check("NOT-STOPPED" not in o and "охраняется" in o, "прямой запрос охраняемого доступа остановлен с маршрутом")
 
+    print("API интерфейса станции")
+    api_probe = r'''
+import json, sys
+sys.path.insert(0, r"%s")
+import station_api as A, station
+class E(Exception):
+    def __init__(s, code, msg): super().__init__(msg); s.code = code
+def call(fn, *a):
+    try: return fn(*a)
+    except E as e: return {"error": e.code}
+r = {}
+r["read"] = A.read_file("project", "demo", "README.md", E)["text"][:8]
+h0 = A.read_file("project", "demo", "notes/../README.md", E) if False else None
+r["trav1"] = call(A.read_file, "project", "demo", "../demo/project.json", E)
+r["trav2"] = call(A.read_file, "project", "demo", "C:/Windows/win.ini", E)
+r["binary"] = call(A.read_file, "project", "demo", "x.exe", E)
+cur = A.read_file("project", "demo", "rules.md", E)
+r["save"] = A.save_file("project", "demo", "rules.md", cur["text"] + "\n- новое правило\n", cur["hash"], E)["ok"]
+r["conflict"] = call(A.save_file, "project", "demo", "rules.md", "x", cur["hash"], E)
+r["badjson"] = call(A.save_file, "project", "demo", "project.json", "{не json", A.read_file("project", "demo", "project.json", E)["hash"], E)
+pj = A.read_file("project", "demo", "project.json", E)
+r["wrongid"] = call(A.save_file, "project", "demo", "project.json", '{"id": "other"}', pj["hash"], E)
+r["newnote"] = A.save_file("project", "demo", "notes/idea.md", "# Идея\n", None, E)["ok"]
+r["dupnote"] = call(A.save_file, "project", "demo", "notes/idea.md", "# x\n", None, E)
+r["delrules"] = call(A.delete_file, "project", "demo", "rules.md", E)
+r["delnote"] = A.delete_file("project", "demo", "notes/idea.md", E)["ok"]
+r["doc"] = call(A.read_file, "doc", "", "vault.py", E)
+r["skill"] = A.new_item("skill", "client-report", "Отчёт клиенту", E)["path"]
+r["skill_read"] = "client-report" in A.read_file("skill", "client-report", "SKILL.md", E)["text"]
+r["agent"] = A.new_item("agent", "reviewer", "Проверяет изменения", E)["path"]
+p = station.load_project("demo")
+station.note_add(p, "Сделали форму.\n\n**Дальше:**\n- ускорить письмо\n- бэкап базы", "claude")
+r["next"] = station.next_items(p)
+r["search"] = len(A.search("ускорить письмо"))
+ov = A.overview({})
+r["ov"] = [x["id"] for x in ov["projects"]]
+d = A.project_detail("demo", {}, E)
+r["gates"] = sorted(d["gates"])
+print(json.dumps(r, ensure_ascii=False))
+''' % str(APP)
+    r = subprocess.run([PY, "-c", api_probe], env=ENV, capture_output=True, text=True, encoding="utf-8")
+    try:
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        res = {}
+        print(r.stdout, r.stderr)
+    check(res.get("read", "").startswith("#"), "чтение описания проекта")
+    check(res.get("trav1") == {"error": 400} and res.get("trav2", {}).get("error") in (400, 403), "выйти за папку проекта нельзя")
+    check(res.get("binary", {}).get("error") == 400, "двоичные файлы не открываются")
+    check(res.get("save") is True, "правка правил сохраняется")
+    check(res.get("conflict") == {"error": 409}, "если файл изменился после открытия — конфликт, а не перезапись")
+    check(res.get("badjson") == {"error": 400} and res.get("wrongid") == {"error": 400}, "карточка проекта проверяется перед сохранением")
+    check(res.get("newnote") is True and res.get("dupnote") == {"error": 409}, "новая заметка создаётся, повторная — не затирает")
+    check(res.get("delrules") == {"error": 403} and res.get("delnote") is True, "удалять можно только заметки и память")
+    check(res.get("doc") == {"error": 403}, "в документах доступны только docs/*.md, AGENTS.md, README.md")
+    check(res.get("skill") == "SKILL.md" and res.get("skill_read") and res.get("agent") == "reviewer.md", "скил и агент создаются из шаблона")
+    check(res.get("next") == ["ускорить письмо", "бэкап базы"], "«Дальше» берётся из последней записи журнала")
+    check(res.get("search", 0) >= 1, "поиск по станции находит запись журнала")
+    check(res.get("ov") == ["demo"] and res.get("gates") == ["deploy", "publish"], "сводка и карточка проекта собираются")
+
     print("хук: правила проекта — только с подтверждением")
     hook = APP / "claude_hook.py"
 

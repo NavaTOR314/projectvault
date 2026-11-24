@@ -1,7 +1,7 @@
 "use strict";
 // ProjectVault — веб-интерфейс. Без внешних библиотек; весь текст выводится через textContent.
 
-const S = { state: null, groups: [], settings: {}, tab: "project", sel: null, revealed: {} };
+const S = { state: null, groups: [], settings: {}, tab: "station", sel: null, revealed: {} };
 
 // ---------- утилиты
 function h(tag, attrs, ...kids) {
@@ -100,26 +100,36 @@ function renderUnlock() {
 }
 
 // ---------- основной экран
+const TABS = [["station", "Станция"], ["projects", "Проекты"], ["skills", "Скилы и агенты"], ["agent", "Доступы агентов"],
+  ["personal", "Личное"], ["audit", "Журнал доступа"], ["settings", "Настройки"]];
+
 function render() {
-  const tabs = [...Object.entries(S.state.sections), ["audit", "Журнал"], ["settings", "Настройки"]];
   const header = h("header", {},
-    h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Сейф проектов"),
-    h("nav", { class: "tabs" }, tabs.map(([k, label]) =>
-      h("button", { class: S.tab === k ? "on" : "", onclick: () => { S.tab = k; S.sel = null; render(); } }, label))),
+    h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Станция"),
+    h("nav", { class: "tabs" }, TABS.map(([k, label]) =>
+      h("button", { class: S.tab === k ? "on" : "", onclick: () => { if (k === S.tab || !guard()) return; setDirty(false); S.tab = k; S.sel = null; render(); } }, label))),
     h("div", { class: "spacer" }),
-    h("button", { class: "btn", onclick: async () => { await api("/api/lock", {}); boot(); } }, "Заблокировать"));
+    h("button", { class: "btn ghost", onclick: openSearch, title: "Поиск по проектам, журналам, заметкам, скилам" }, "Поиск  Ctrl+K"),
+    h("button", { class: "btn", onclick: async () => { if (!guard()) return; await api("/api/lock", {}); boot(); } }, "Заблокировать"));
 
   const pending = S.groups.filter(g => g.status === "closed" && g.secrets.some(s => !s.revoked));
   const banner = pending.length ? h("div", { class: "banner" },
     `Закрытые проекты с неотозванными доступами: `,
-    pending.map((g, i) => [i ? ", " : "", h("button", { onclick: () => { S.tab = g.section; S.sel = g.id; render(); } }, g.title)]),
+    pending.map((g, i) => [i ? ", " : "", h("button", { onclick: () => openGroup(g) }, g.title)]),
     ". Попросите клиента отозвать доступы и отметьте их.") : null;
 
   let body;
-  if (S.tab === "audit") body = h("div", { class: "single" }, renderAudit());
+  if (S.tab === "station") body = viewStation();
+  else if (S.tab === "projects") body = viewProjects();
+  else if (S.tab === "skills") body = viewSkills();
+  else if (S.tab === "audit") body = h("div", { class: "single" }, renderAudit());
   else if (S.tab === "settings") body = h("div", { class: "single" }, renderSettings());
   else body = h("main", {}, renderList(), renderDetail());
   root(header, banner, body);
+}
+function openGroup(g) {
+  if (g.section !== "project") { S.tab = g.section; S.sel = g.id; return render(); }
+  stationGo("projects", { pid: g.name, ptab: "access" });
 }
 
 const NEW_LABEL = { project: "Новый проект", agent: "Новый агент / MCP", personal: "Новая запись" };
@@ -296,7 +306,7 @@ function editSecret(g, s) {
 
 // ---------- проекты
 function editGroup(g) {
-  const sec = g ? g.section : S.tab;
+  const sec = g ? g.section : (S.state.sections[S.tab] ? S.tab : "project");
   const title = h("input", { type: "text", value: g ? g.title : "", placeholder: "Например: Интернет-магазин Acme" });
   const name = h("input", { type: "text", class: "mono", value: g ? g.name : "", placeholder: "acme-shop" });
   let nameTouched = !!g;
@@ -323,7 +333,10 @@ function editGroup(g) {
       h("button", { class: "btn primary", onclick: async () => {
         try {
           const r = await api("/api/group/save", { id: g ? g.id : null, title: title.value, name: name.value, section: section.value, status: status.value, description: desc.value, folder: folder.value });
-          close(); S.tab = r.group.section; S.sel = r.group.id; await reload();
+          close();
+          if (r.group.section === "project") { if (!g) ST.pid = r.group.name; S.tab = "projects"; }
+          else { S.tab = r.group.section; S.sel = r.group.id; }
+          await reload();
         } catch (x) { err.textContent = x.message; }
       } }, "Сохранить"))]);
   setTimeout(() => title.focus(), 0);
@@ -384,13 +397,14 @@ function renderSettings() {
 }
 
 // ---------- модальное окно
-function modal(title, build) {
+function modal(title, build, cls, onClose) {
   const rootEl = document.getElementById("modal-root");
-  const close = () => { rootEl.replaceChildren(); document.removeEventListener("keydown", esc); };
-  const esc = (e) => { if (e.key === "Escape") close(); };
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; rootEl.replaceChildren(); document.removeEventListener("keydown", esc); if (onClose) onClose(); };
+  const esc = (e) => { if (e.key === "Escape" && !(typeof ST !== "undefined" && ST.dirty)) close(); };
   document.addEventListener("keydown", esc);
-  const bg = h("div", { class: "modal-bg", onmousedown: (e) => { if (e.target === bg) close(); } },
-    h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("h2", {}, title), build(close)));
+  const bg = h("div", { class: "modal-bg", onmousedown: (e) => { if (e.target === bg && !(typeof ST !== "undefined" && ST.dirty)) close(); } },
+    h("div", { class: "modal" + (cls ? " " + cls : ""), role: "dialog", "aria-modal": "true" }, h("h2", {}, title), build(close)));
   rootEl.replaceChildren(bg);
 }
 
