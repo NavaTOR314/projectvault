@@ -17,6 +17,8 @@ from pathlib import Path
 import vault_core as core
 
 ID_RE = core.GROUP_RE
+# Сервер сейфа работает без консоли (pythonw): без этого флага каждый вызов git/php открывал бы окно терминала
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 DAY_RU = {"mon": "пн", "tue": "вт", "wed": "ср", "thu": "чт", "fri": "пт", "sat": "сб", "sun": "вс"}
 LOCK_STALE_HOURS = 8
@@ -178,7 +180,7 @@ def journal_tail(p: dict, n: int = 10) -> str:
 def git(folder: str, *args: str) -> tuple[int, str]:
     try:
         r = subprocess.run(["git", *args], cwd=folder, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", check=False)
+                           errors="replace", check=False, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         return r.returncode, r.stdout.strip()
     except OSError as e:
         return 1, str(e)
@@ -218,7 +220,7 @@ def run_check(p: dict, name: str) -> tuple[bool, str]:
     folder = p["folder"]
     before = code_state(folder)
     r = subprocess.run(cmd, shell=True, cwd=folder, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", check=False)
+                       errors="replace", check=False, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-15:])
     after = code_state(folder)
     stamps = load_stamps(p["id"])
