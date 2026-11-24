@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "molva",
+      "runtimeExecutable": "C:\\Users\\Admin\\AppData\\Local\\Microsoft\\WinGet\\Packages\\PHP.PHP.NTS.8.5_Microsoft.Winget.Source_8wekyb3d8bbwe\\php.exe",
+      "runtimeArgs": ["-S", "127.0.0.1:8130", "-t", "C:\\Projects\\molva_geo\\public"],
+      "port": 8130
+    }
+  ]
+}

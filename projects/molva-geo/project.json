@@ -1,0 +1,12 @@
+{
+  "id": "molva-geo",
+  "title": "Молва — сайт агентства геомаркетинга",
+  "client": "Молва (molvageo.ru)",
+  "status": "active",
+  "folder": "C:\\Projects\\molva_geo",
+  "repo": "",
+  "vault_group": "molva-geo",
+  "checks": {},
+  "actions": {},
+  "guard": {}
+}

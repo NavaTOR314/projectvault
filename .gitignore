@@ -1,0 +1,6 @@
+# зашифрованный сейф, отметки, блокировки — не в git
+data/
+.venv/
+__pycache__/
+*.pyc
+.claude/settings.local.json
