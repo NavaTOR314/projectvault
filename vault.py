@@ -62,6 +62,7 @@ HELP = """\
   vault protect ФАЙЛ ...                    запретить Claude читать файл
   vault doctor                              проверка надёжности: копии, утечки, маскирование, защита
   vault backup ПАПКА                        зашифрованная копия сейфа (облако, флешка)
+  vault legacy [--remove]                   старые копии сейфа (до переезда) — показать / убрать в Корзину
 
 ПРОЕКТ можно не указывать внутри папки проекта (зарегистрированной через vault init).
 """
@@ -1204,6 +1205,46 @@ def c_release(a):
     out(f"Проект {p['id']} освобождён." if done else f"Проект {p['id']} и так свободен.")
 
 
+def _to_recycle_bin(path: Path) -> bool:
+    """Удалить в Корзину (можно восстановить), без окон подтверждения."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 0x4, 0x10, 0x40, 0x400
+    op = SHFILEOPSTRUCTW(None, FO_DELETE, str(path) + "\0", None,
+                         FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not path.exists()
+
+
+def c_legacy(a):
+    """Старые копии сейфа (до переезда в папку станции): показать или убрать в Корзину."""
+    items = [Path(p).parent for p in core.legacy_vaults()]
+    if not items:
+        out("Старых копий сейфа нет.")
+        return
+    out("Старые копии сейфа (рабочий сейф — " + str(core.data_dir()) + "):")
+    for d in items:
+        out(f"  {d}")
+    if not a.remove:
+        out("Убрать их в Корзину: vault legacy --remove")
+        return
+    current = core.data_dir() / "vault.enc"
+    if not current.is_file() or not (core.data_dir() / "backups").is_dir():
+        die("рабочий сейф или его резервные копии не найдены — старые копии не трогаю")
+    for d in items:
+        if not d.exists():
+            out(f"  {d}: уже нет")  # одна и та же «песочница» Claude видна под двумя адресами
+            continue
+        out(f"  {d}: " + ("в Корзине" if _to_recycle_bin(d) else "не удалось (папка занята?)"))
+
+
 SYNC_BEGIN, SYNC_END = "<!-- station:begin -->", "<!-- station:end -->"
 
 
@@ -1298,6 +1339,7 @@ def main(argv: list[str]) -> None:
     x = sp("claim"); x.add_argument("--by"); x.add_argument("--task")
     x = sp("release"); x.add_argument("--by"); x.add_argument("--force", action="store_true")
     sp("sync")
+    x = sp("legacy"); x.add_argument("--remove", action="store_true")
     x = sp("run"); x.add_argument("--only")
     x = sp("render"); x.add_argument("template"); x.add_argument("output")
     x = sp("ssh"); x.add_argument("server")
@@ -1321,7 +1363,8 @@ def main(argv: list[str]) -> None:
     handlers = {"ui": c_ui, "status": c_status, "list": c_list, "init": c_init, "render": c_render,
                 "push": c_push, "scan": c_scan, "protect": c_protect, "doctor": c_doctor,
                 "backup": c_backup, "projects": c_projects, "context": c_context, "note": c_note,
-                "check": c_check, "do": c_do, "claim": c_claim, "release": c_release, "sync": c_sync}
+                "check": c_check, "do": c_do, "claim": c_claim, "release": c_release, "sync": c_sync,
+                "legacy": c_legacy}
     with_rest = {"run": c_run, "ssh": c_ssh, "pipe": c_pipe, "gen": c_gen}
     if a.cmd in with_rest:
         with_rest[a.cmd](a, rest)
