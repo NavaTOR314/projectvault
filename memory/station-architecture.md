@@ -1,24 +1,26 @@
 ---
 name: station-architecture
-description: Station (ProjectVault) stage 2 is built — where the spec lives, the key mechanisms, and what is still pending
+description: Station (ProjectVault) state — the spec, key mechanisms, what is built, what is next
 metadata:
   type: project
 ---
 
-Since 2026-11-25 the station is a git repo at C:\Projects\ProjectVault. The spec is docs/ARCHITECTURE.md and the orchestrator role is docs/ORCHESTRATOR.md. Code lives in station.py plus vault.py commands: projects, context, init, note, check, do, claim, release, sync.
+The station is a git repo at C:\Projects\ProjectVault. The spec is docs/ARCHITECTURE.md (§7 covers the UI), the orchestrator role is docs/ORCHESTRATOR.md, and the code is station.py, station_api.py and vault.py.
 
-- Project knowledge lives in projects/<id>/: project.json, README, rules, journal, notes, memory and actions. Client repos get only code and README; `vault init` writes nothing into the project folder.
-- Claude's per-project memory dir is a junction into projects/<id>/memory.
-- Hooks in ~/.claude/settings.json:
-  - SessionStart runs `vault context --hook`.
-  - UserPromptSubmit runs `vault context --prompt-hook`; «контекст» / «сбросим контекст» trigger skills/session-retro.
-  - PreToolUse returns "ask" on edits to project.json and actions/.
-- Gates: `vault do` needs check stamps for HEAD and a clean tree, and respects hours/days and project locks. Guarded secrets (molva SFTP, DEPLOY_KEY) are released only via do/ssh.
-- The auto-mode classifier denies Claude both copying policy files and running a real prod deploy. Have the user run those, or get their explicit OK.
-- Old vault copies were sent to the Recycle Bin on 2026-11-25 via `vault legacy --remove`; the user approved it.
-- Still to do, approved by the user: send C:\Users\Admin\Documents\ProjectVault (the old program copy) to the Recycle Bin. It was locked by the running Claude session; do it at the start of the next session after a Claude restart (`vault._to_recycle_bin`).
-- Pending, with the user's OK:
-  - stage 3, an MCP server for Codex/Gemini;
-  - the recommended skills: project-onboarding, php-sftp-deploy, site-audit, secret-rotation, client-report.
+- **Projects.** Project knowledge lives in projects/<id>/. Client repos get only code and README; `vault init` writes nothing into the project folder. Claude's per-project memory is a junction into projects/<id>/memory, and the station-level memory is a junction into memory/.
+- **Hooks:**
+  - SessionStart → `vault context --hook`;
+  - UserPromptSubmit → retro trigger, only on a short standalone «контекст» / «сбросим контекст»;
+  - PreToolUse → "ask" on edits to project.json and actions/.
+- **Gates.** `vault do` needs check stamps for HEAD and a clean tree, and respects hours/days and project locks. Guarded secrets go out only via do/ssh.
+- **UI v2 (25.11).** Tabs: Проекты, Скилы и агенты, Доступы агентов, Личное, Журнал доступа, Настройки (docs and memory live there).
+  - Data is cached and refreshed in the background.
+  - Skills and agents sync to Claude automatically.
+  - Display titles come from the first «# » heading.
+- **What the auto-mode classifier denies Claude:** copying policy files, and a real prod deploy without the user's explicit OK. Give the user a command instead.
+- **Pending:**
+  - stage 3 — an MCP server for Codex/Gemini;
+  - a separate window instead of the browser (stage 6).
+- **Next big track: seohub.** See projects/seohub/notes/plan.md. Cut its skills and the «SEO-исполнитель» agent into the station, then rebuild it as our own product for client SEO.
 
-Related: [[projectvault-location]], [[molva-geo-project]].
+Related: [[projectvault-location]], [[ui-preferences]], [[molva-geo-project]].

@@ -1,0 +1,12 @@
+{
+  "id": "seohub",
+  "title": "SEO-хаб",
+  "client": "свой продукт (SEO для клиентов)",
+  "status": "active",
+  "folder": "C:\\Projects\\seohub",
+  "repo": "",
+  "vault_group": "seohub",
+  "checks": {},
+  "actions": {},
+  "guard": {}
+}
