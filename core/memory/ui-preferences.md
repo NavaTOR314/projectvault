@@ -8,7 +8,7 @@ metadata:
 The user expects modern, app-like UX. They were blunt about these points (2026-11-25):
 
 - **No page reloads or flashing «Загрузка…» on switching.** Cache the data, show it instantly and refresh it in the background.
-- **Short human names in Russian** («Сброс контекста», «Ревизия станции»), not technical slugs or long descriptions.
+- **Short human names in Russian** («Сброс контекста», «Ревизия Базы»), not technical slugs or long descriptions.
 - **Lists show only the name.** Extra info in list items is noise.
 - **No buttons whose purpose is unclear** («Подключить всё к Claude»). Do it automatically instead.
 - **Long sidebars must not push sections out of view.** Use tabs or segments (e.g. Скилы | Агенты).

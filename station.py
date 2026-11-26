@@ -1,8 +1,8 @@
-"""Станция: реестр проектов, библиотека знаний, контекст для нейросетей, проверки, действия, блокировки.
+"""База: реестр проектов, библиотека знаний, ядро оркестраторов, контекст для нейросетей, проверки, действия, блокировки.
 
-Знания о проектах — обычные файлы в projects/<id>/ (в git станции).
+Знания о проектах — обычные файлы в projects/<id>/ (в git Базы), инструкции оркестраторов — в core/.
 Отметки проверок, блокировки и состояние действий — в data/ (Claude их не читает и не пишет),
-записывает их только сама станция. Архитектура: docs/ARCHITECTURE.md.
+записывает их только сама База. Архитектура: docs/ARCHITECTURE.md.
 """
 from __future__ import annotations
 
@@ -38,6 +38,16 @@ def projects_dir() -> Path:
     return root() / "projects"
 
 
+def core_dir() -> Path:
+    """Ядро: роль оркестратора, общие правила, журнал, заметки и память Базы."""
+    return root() / "core"
+
+
+def core_entity() -> dict:
+    """Ядро как «проект» для функций журнала (note_add, journal_entries, next_items)."""
+    return {"id": "core", "title": "Ядро", "_dir": str(core_dir())}
+
+
 def project_dir(pid: str) -> Path:
     return projects_dir() / pid
 
@@ -57,7 +67,7 @@ def _norm(p: str | Path) -> str:
 def load_project(pid: str) -> dict:
     f = project_dir(pid) / "project.json"
     if not f.is_file():
-        raise StationError(f"нет проекта «{pid}» в станции. Список: vault projects")
+        raise StationError(f"нет проекта «{pid}» в Базе. Список: vault projects")
     try:
         p = json.loads(f.read_text("utf-8"))
     except ValueError as e:
@@ -107,6 +117,8 @@ def save_project(p: dict) -> None:
 def create_project(pid: str, folder: str, title: str = "", client: str = "", vault_group: str | None = None) -> dict:
     if not ID_RE.match(pid):
         raise StationError("код проекта: латиница в нижнем регистре, цифры, - и _")
+    if pid == "core":
+        raise StationError("код «core» занят ядром Базы — выберите другой")
     d = project_dir(pid)
     if (d / "project.json").exists():
         p = load_project(pid)
@@ -419,10 +431,10 @@ def _skills_block() -> list[str]:
     sk, ag = skills(), agents()
     out = []
     if sk:
-        out += ["## Скилы станции (прочитай SKILL.md, когда задача подходит)"]
+        out += ["## Скилы Базы (прочитай SKILL.md, когда задача подходит)"]
         out += [f"- {s['name']} — {s['description']}  ({s['path']})" for s in sk]
     if ag:
-        out += ["", "## Агенты (роли) станции"]
+        out += ["", "## Агенты (роли) Базы"]
         out += [f"- {a['name']} — {a['description']}  ({a['path']})" for a in ag]
     return out
 
@@ -432,7 +444,7 @@ def project_context(p: dict) -> str:
     lk = get_lock(p["id"])
     st = load_state(p["id"]).get("actions", {})
     lines = [
-        f"# Проект станции: {p.get('title', p['id'])} ({p['id']})",
+        f"# Проект Базы: {p.get('title', p['id'])} ({p['id']})",
         f"Клиент: {p.get('client') or '—'} · статус: {p.get('status', 'active')} · папка кода: {p.get('folder')}",
         f"Репозиторий: {p.get('repo') or '—'} · доступы в сейфе: группа «{p.get('vault_group', p['id'])}» (названия: vault list)",
         f"Библиотека проекта (заметки, решения, журнал — ТОЛЬКО здесь, не в папке кода): {d}",
@@ -449,7 +461,7 @@ def project_context(p: dict) -> str:
     checks = p.get("checks") or {}
     acts = p.get("actions") or {}
     if checks or acts:
-        lines += ["", "## Проверки и действия (выполняются только через станцию)"]
+        lines += ["", "## Проверки и действия (выполняются только через Базу)"]
         for k, v in checks.items():
             lines.append(f"- проверка `{k}`: {v}  → vault check {k}")
         for k, v in acts.items():
@@ -484,8 +496,9 @@ def project_context(p: dict) -> str:
 
 
 def station_context() -> str:
-    lines = ["# Станция — точка входа (оркестратор)",
-             f"Папка станции: {root()}. Архитектура: docs/ARCHITECTURE.md, роль оркестратора: docs/ORCHESTRATOR.md.",
+    """Контекст оркестратора: роль из ядра, проекты, что дальше по самой Базе, скилы и агенты."""
+    lines = ["# База — точка входа (оркестратор)",
+             f"Папка Базы: {root()}. Ядро (роль, общие правила, журнал, память): core/. Архитектура: docs/ARCHITECTURE.md.",
              "", "## Проекты"]
     ps = all_projects()
     if not ps:
@@ -499,10 +512,49 @@ def station_context() -> str:
             k, v = max(last.items(), key=lambda kv: kv[1]["at"])
             dep = f" · последнее действие: {k} {v['at'][:10]}"
         lines.append(f"- {p['id']} — {p.get('title', '')} [{p.get('status', 'active')}] · {p.get('folder')}{busy}{dep}")
+    role = _read(core_dir() / "orchestrator.md", 6000)
+    if role:
+        lines += ["", re.sub(r"(?m)^(#+) ", r"#\1 ", role)]  # заголовки роли — на уровень ниже
+    nxt = next_items(core_entity())
+    if nxt:
+        lines += ["", "## Дальше по самой Базе (журнал ядра)"] + [f"- {x}" for x in nxt]
     sb = _skills_block()
     if sb:
         lines += [""] + sb
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- общие правила → глобальные инструкции нейросетей
+
+RULES_BEGIN, RULES_END = "<!-- station:begin -->", "<!-- station:end -->"
+
+
+def rules_block() -> str:
+    text = _read(core_dir() / "rules.md", 20000) or "# Общие правила Базы\n\nВыполни `vault context` в начале работы."
+    return (f"{RULES_BEGIN}\n<!-- источник: {core_dir() / 'rules.md'}; правьте там, этот блок перезаписывается -->\n"
+            f"{text}\n{RULES_END}\n")
+
+
+def write_marked(path: Path, block: str) -> None:
+    """Вписать блок между метками (или в конец), не трогая остальной текст файла."""
+    text = path.read_text("utf-8") if path.exists() else ""
+    if RULES_BEGIN in text and RULES_END in text:
+        text = text[:text.index(RULES_BEGIN)] + block.strip() + text[text.index(RULES_END) + len(RULES_END):]
+    else:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + block
+    path.write_text(text, "utf-8")
+
+
+def sync_rules(home: Path | None = None) -> list[str]:
+    """Общие правила ядра → глобальные инструкции Claude, Codex, Gemini (только у установленных)."""
+    home = home or Path.home()
+    block, done = rules_block(), []
+    for tool, fname in ((".claude", "CLAUDE.md"), (".codex", "AGENTS.md"), (".gemini", "GEMINI.md")):
+        d = home / tool
+        if d.is_dir():
+            write_marked(d / fname, block)
+            done.append(str(d / fname))
+    return done
 
 
 def context_for(path: str | Path) -> tuple[str, dict | None]:

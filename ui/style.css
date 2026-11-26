@@ -161,6 +161,7 @@ button.file:hover { background: var(--panel-2); } button.file.on { background: v
 button.file span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 main.ws { display: grid; grid-template-columns: 300px 1fr; gap: 16px; padding: 16px 20px; max-width: 1500px; margin: 0 auto; }
 @media (max-width: 900px) { main.ws { grid-template-columns: 1fr; } }
+main.ws.one { grid-template-columns: 1fr; }
 .side { align-self: start; position: sticky; top: 70px; max-height: calc(100vh - 86px); overflow: auto; }
 .side input[type=text] { margin-top: 4px; }
 .kv.tight { margin: 10px 0 6px; gap: 3px 12px; }

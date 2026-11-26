@@ -100,12 +100,12 @@ function renderUnlock() {
 }
 
 // ---------- основной экран
-const TABS = [["projects", "Проекты"], ["skills", "Скилы и агенты"], ["agent", "Доступы агентов"],
+const TABS = [["core", "Ядро"], ["projects", "Проекты"], ["skills", "Скилы и агенты"], ["agent", "Доступы агентов"],
   ["personal", "Личное"], ["audit", "Журнал доступа"], ["settings", "Настройки"]];
 
 function render() {
   const header = h("header", {},
-    h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "Станция"),
+    h("div", { class: "brand" }, h("img", { src: "/favicon.svg", alt: "" }), "База"),
     h("nav", { class: "tabs" }, TABS.map(([k, label]) =>
       h("button", { class: S.tab === k ? "on" : "", onclick: () => { if (k === S.tab || !guard()) return; setDirty(false); ST.editing = false; S.tab = k; S.sel = null; render(); } }, label))),
     h("div", { class: "spacer" }),
@@ -119,10 +119,11 @@ function render() {
     ". Попросите клиента отозвать доступы и отметьте их.") : null;
 
   let body;
-  if (S.tab === "projects") body = viewProjects();
+  if (S.tab === "core") body = viewCore();
+  else if (S.tab === "projects") body = viewProjects();
   else if (S.tab === "skills") body = viewSkills();
   else if (S.tab === "audit") body = h("div", { class: "single" }, renderAudit());
-  else if (S.tab === "settings") body = h("div", { class: "single" }, renderSettings(), stationSettingsCard());
+  else if (S.tab === "settings") body = h("div", { class: "single" }, renderSettings());
   else body = h("main", {}, renderList(), renderDetail());
   keepScroll(() => root(header, banner, body));
 }

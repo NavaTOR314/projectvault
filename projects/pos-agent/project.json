@@ -1,0 +1,12 @@
+{
+  "id": "pos-agent",
+  "title": "Агент техподдержки POS",
+  "client": "идея для POS-сервиса (работа в ТП)",
+  "status": "active",
+  "folder": "C:\\Projects\\pos-agent",
+  "repo": "",
+  "vault_group": "pos-agent",
+  "checks": {},
+  "actions": {},
+  "guard": {}
+}

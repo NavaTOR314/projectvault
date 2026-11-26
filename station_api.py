@@ -1,6 +1,6 @@
-"""API интерфейса станции: сводка, проекты, знания (чтение и правка), журнал, проверки и действия, скилы, поиск.
+"""API интерфейса Базы: сводка, ядро, проекты, знания (чтение и правка), журнал, проверки и действия, скилы, поиск.
 
-Вызывается из server.py только после проверки сессии интерфейса. Файлы — только внутри станции и только
+Вызывается из server.py только после проверки сессии интерфейса. Файлы — только внутри Базы и только
 текстовые; папку данных сейфа (data/) не трогает. Проверки и действия запускаются через `vault`, как из консоли:
 те же ограничители, то же маскирование.
 """
@@ -99,10 +99,8 @@ def _base(scope: str, ident: str, err) -> Path:
         return st / "skills" / ident
     if scope == "agent":
         return st / "agents"
-    if scope == "doc":
+    if scope == "core":
         return st
-    if scope == "memory":
-        return st / "memory"
     raise err(400, "неизвестный раздел")
 
 
@@ -110,8 +108,9 @@ def _resolve(scope: str, ident: str, rel: str, err, must_exist: bool = True) -> 
     rel = (rel or "").replace("\\", "/").strip("/")
     if not rel or rel.startswith(".") or "/." in rel or ".." in rel.split("/") or ":" in rel:
         raise err(400, "недопустимый путь")
-    if scope == "doc" and not (rel in ("AGENTS.md", "README.md") or re.fullmatch(r"docs/[\w.-]+\.md", rel)):
-        raise err(403, "в разделе документов доступны только AGENTS.md, README.md и docs/*.md")
+    if scope == "core" and not (rel in ("AGENTS.md", "README.md") or rel.startswith("core/")
+                                or re.fullmatch(r"docs/[\w.-]+\.md", rel)):
+        raise err(403, "в ядре доступны только AGENTS.md, README.md, core/ и docs/*.md")
     base = _base(scope, ident, err).resolve()
     full = (base / rel).resolve()
     if base != full and base not in full.parents:
@@ -126,15 +125,42 @@ def _resolve(scope: str, ident: str, rel: str, err, must_exist: bool = True) -> 
     return full
 
 
+def _md_title(f: Path, index: dict[Path, str]) -> str:
+    """Человеческое название файла: из оглавления памяти (MEMORY.md) или первого заголовка «# …»."""
+    if f in index:
+        return index[f]
+    if f.suffix.lower() != ".md" or f.stat().st_size > 200_000:
+        return ""
+    try:
+        head = f.read_text("utf-8", "replace")[:4000]
+    except OSError:
+        return ""
+    return station._title(head, "")
+
+
+def _memory_index(root: Path) -> dict[Path, str]:
+    """Строки оглавления «- [Название](файл.md) — …» во всех MEMORY.md под root."""
+    out = {}
+    for idx in root.rglob("MEMORY.md"):
+        try:
+            for m in re.finditer(r"\[([^\]]+)\]\(([^)\s]+\.md)\)", idx.read_text("utf-8", "replace")):
+                out[(idx.parent / m[2]).resolve()] = m[1]
+        except OSError:
+            pass
+    return out
+
+
 def _tree(base: Path, rel_dirs: list[str]) -> list[dict]:
     out = []
     for d in rel_dirs:
         root = base / d if d else base
         if not root.is_dir():
             continue
+        index = _memory_index(root)
         for f in sorted(root.rglob("*")):
             if f.is_file() and f.suffix.lower() in TEXT_EXT and "__pycache__" not in f.parts:
-                out.append({"path": f.relative_to(base).as_posix(), "size": f.stat().st_size, "mtime": _mtime(f)})
+                out.append({"path": f.relative_to(base).as_posix(), "size": f.stat().st_size, "mtime": _mtime(f),
+                            "title": _md_title(f.resolve(), index)})
     return out
 
 
@@ -182,9 +208,21 @@ def overview(groups: dict) -> dict:
     orphan = [{"name": n, "title": g["title"], "group_id": g["id"], "folder": g.get("folder", ""), "secrets": g["secrets"],
                "status": g["status"]} for n, g in groups.items() if n not in known and g["section"] == "project"]
     return {"projects": projects, "orphan_groups": orphan, "skills": sk, "agents": ag,
-            "docs": _tree(station.root(), ["docs"]) + [x for x in _tree(station.root(), [""]) if x["path"] in ("AGENTS.md", "README.md")],
-            "memory": _tree(station.root() / "memory", [""]) if (station.root() / "memory").is_dir() else [],
             "station": str(station.root())}
+
+
+def core_files() -> list[dict]:
+    st = station.root()
+    top = [{"path": n, "size": (st / n).stat().st_size, "mtime": _mtime(st / n), "title": ""}
+           for n in ("AGENTS.md", "README.md") if (st / n).is_file()]  # корень не обходим: там .venv и data
+    return top + _tree(st, ["core", "docs"])
+
+
+def core_detail() -> dict:
+    """Ядро: инструкции оркестраторов, общие правила, журнал, заметки, память и документы Базы."""
+    c = station.core_entity()
+    return {"id": "core", "title": "Ядро", "files": core_files(), "journal": station.journal_entries(c)[:200],
+            "next": station.next_items(c), "station": str(station.root())}
 
 
 def project_detail(pid: str, groups: dict, err) -> dict:
@@ -249,7 +287,7 @@ def slug(title: str) -> str:
 
 
 def sync_claude() -> None:
-    """Скилы станции видны Claude через связанные папки (правка сразу видна), агенты — копией (обновляем при сохранении)."""
+    """Скилы Базы видны Claude через связанные папки (правка сразу видна), агенты — копией (обновляем при сохранении)."""
     home = _claude_home()
     (home / "skills").mkdir(parents=True, exist_ok=True)
     for s in station.skills():
@@ -328,12 +366,14 @@ def save_file(scope: str, ident: str, rel: str, text: str, prev_hash: str | None
         fh.write(text)
     if scope in ("skill", "agent"):
         sync_claude()  # Claude сразу видит правку
+    if scope == "core" and rel == "core/rules.md":
+        station.sync_rules()  # общие правила сразу попадают в глобальные инструкции нейросетей
     return {"ok": True, "hash": _sha(text), "mtime": _mtime(f)}
 
 
 def delete_file(scope: str, ident: str, rel: str, err) -> dict:
     f = _resolve(scope, ident, rel, err)
-    allowed = (scope == "project" and re.match(r"(notes|memory)/", rel)) or scope == "memory"
+    allowed = re.match(r"(notes|memory)/", rel) if scope == "project" else scope == "core" and re.match(r"core/(notes|memory)/", rel)
     if not allowed:
         raise err(403, "удалять можно только заметки и файлы памяти")
     f.unlink()
@@ -359,14 +399,8 @@ def search(q: str) -> list[dict]:
             targets.append(("skill", d.name, x["path"], d / x["path"]))
     for a in station.agents():
         targets.append(("agent", "", Path(a["path"]).name, Path(a["path"])))
-    for x in _tree(st, ["docs"]):
-        targets.append(("doc", "", x["path"], st / x["path"]))
-    for name in ("AGENTS.md", "README.md"):
-        if (st / name).is_file():
-            targets.append(("doc", "", name, st / name))
-    if (st / "memory").is_dir():
-        for x in _tree(st / "memory", [""]):
-            targets.append(("memory", "", x["path"], st / "memory" / x["path"]))
+    for x in core_files():
+        targets.append(("core", "", x["path"], st / x["path"]))
     words = q.split()
     out = []
     for scope, ident, rel, f in targets:
@@ -423,7 +457,7 @@ def run(body: dict, err) -> dict:
     vault_py = str(core.APP_DIR / "vault.py")
     if kind == "sync":
         return {"job": start_job([_python(), vault_py, "sync"], str(station.root()), "Подключение скилов и агентов к Claude")}
-    if kind == "init":  # новый проект: папка с кодом → библиотека в станции (то же, что vault init)
+    if kind == "init":  # новый проект: папка с кодом → библиотека в Базе (то же, что vault init)
         pid, folder = (body.get("id") or "").strip().lower(), (body.get("folder") or "").strip()
         if not station.ID_RE.match(pid):
             raise err(400, "код проекта: латиница в нижнем регистре, цифры, - и _")
@@ -472,6 +506,8 @@ def handle(path: str, body: dict, err, groups: dict) -> dict:
         return overview(groups)
     if sub == "project":
         return project_detail(body.get("id", ""), groups, err)
+    if sub == "core":
+        return core_detail()
     if sub == "file/read":
         return read_file(body.get("scope", ""), body.get("id", ""), body.get("path", ""), err)
     if sub == "file/save":
@@ -481,7 +517,7 @@ def handle(path: str, body: dict, err, groups: dict) -> dict:
         return delete_file(body.get("scope", ""), body.get("id", ""), body.get("path", ""), err)
     if sub == "journal/add":
         try:
-            p = station.load_project(body.get("id", ""))
+            p = station.core_entity() if body.get("id") == "core" else station.load_project(body.get("id", ""))
             station.note_add(p, body.get("text", ""), body.get("by") or "я")
         except station.StationError as e:
             raise err(400, str(e))
@@ -500,4 +536,4 @@ def handle(path: str, body: dict, err, groups: dict) -> dict:
         return run(body, err)
     if sub == "job":
         return job_state(body.get("job", ""), err)
-    raise err(404, "неизвестный запрос станции")
+    raise err(404, "неизвестный запрос Базы")

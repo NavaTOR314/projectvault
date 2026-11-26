@@ -1,4 +1,4 @@
-"""Проверки станции без сервера сейфа: python tests/test_station.py
+"""Проверки Базы без сервера сейфа: python tests/test_station.py
 
 Временная станция (VAULT_STATION), временные данные (VAULT_HOME), временный «домашний» каталог
 (USERPROFILE — чтобы не трогать настоящий ~/.claude) и временный git-проект.
@@ -66,13 +66,30 @@ try:
                     "publish": {"run": "publish.py", "hours": "12:00-17:00", "days": ["mon", "tue", "wed", "thu", "fri"]}}
     pj.write_text(json.dumps(p, ensure_ascii=False), "utf-8")
 
+    print("ядро")
+    (ST / "core" / "notes").mkdir(parents=True)
+    (ST / "core" / "orchestrator.md").write_text("# Роль оркестратора\n\n## Порядок\n\n1. Понять задачу.\n", "utf-8")
+    (ST / "core" / "rules.md").write_text("# Общие правила Базы\n\n- по-русски\n", "utf-8")
+    (ST / "core" / "journal.md").write_text("# Журнал: База\n", "utf-8")
+    code, o = vault("note", "Ядро готово.\n\n**Дальше:**\n- MCP-сервер", "--by", "claude", cwd=ST)
+    check(code == 0 and "MCP-сервер" in (ST / "core" / "journal.md").read_text("utf-8"), "vault note в папке Базы пишет в журнал ядра")
+    (HOME / ".claude").mkdir(exist_ok=True)
+    (HOME / ".claude" / "CLAUDE.md").write_text("# Моё\n\nсвоё правило\n", "utf-8")
+    vault("sync", cwd=ST)
+    vault("sync", cwd=ST)
+    cm = (HOME / ".claude" / "CLAUDE.md").read_text("utf-8")
+    check("своё правило" in cm and cm.count("Общие правила Базы") == 1, "vault sync вписывает общие правила в CLAUDE.md один раз, своё не трогает")
+    mem = HOME / ".claude" / "projects" / ("".join(c if c.isalnum() else "-" for c in str(ST))) / "memory"
+    check(mem.exists() and mem.resolve() == (ST / "core" / "memory").resolve(), "память Claude в папке Базы связана с core/memory")
+
     print("контекст")
     code, o = vault("context")
     check("Демо-сайт" in o and "vault do deploy" in o and "vault check ok" in o, "контекст проекта: карточка, действия, проверки")
     code, o = vault("context", cwd=ST)
-    check("demo" in o and "оркестратор" in o.lower(), "в папке станции — контекст оркестратора со списком проектов")
+    check("demo" in o and "оркестратор" in o.lower(), "в папке Базы — контекст оркестратора со списком проектов")
+    check("### Порядок" in o and "MCP-сервер" in o, "в контексте оркестратора — роль из ядра и «Дальше» по Базе")
     code, o = vault("context", cwd=TMP)
-    check("не относится к станции" in o, "чужая папка — честное сообщение")
+    check("не относится к Базе" in o, "чужая папка — честное сообщение")
     r = subprocess.run([PY, str(APP / "vault.py"), "context", "--hook"], input=json.dumps({"cwd": str(PROJ)}),
                        env=ENV, capture_output=True, text=True, encoding="utf-8")
     hj = json.loads(r.stdout)
@@ -174,7 +191,7 @@ try:
     check("DO ['SFTP'" in o, "vault do получает охраняемый доступ")
     check("NOT-STOPPED" not in o and "охраняется" in o, "прямой запрос охраняемого доступа остановлен с маршрутом")
 
-    print("API интерфейса станции")
+    print("API интерфейса Базы")
     api_probe = r'''
 import json, sys
 sys.path.insert(0, r"%s")
@@ -200,7 +217,20 @@ r["newnote"] = A.save_file("project", "demo", "notes/idea.md", "# Идея\n", N
 r["dupnote"] = call(A.save_file, "project", "demo", "notes/idea.md", "# x\n", None, E)
 r["delrules"] = call(A.delete_file, "project", "demo", "rules.md", E)
 r["delnote"] = A.delete_file("project", "demo", "notes/idea.md", E)["ok"]
-r["doc"] = call(A.read_file, "doc", "", "vault.py", E)
+r["doc"] = call(A.read_file, "core", "", "vault.py", E)
+r["core_read"] = A.read_file("core", "", "core/orchestrator.md", E)["text"][:6]
+r["core_note"] = A.save_file("core", "", "core/notes/idea.md", "# Идея\n", None, E)["ok"]
+r["core_delnote"] = A.delete_file("core", "", "core/notes/idea.md", E)["ok"]
+r["core_delrules"] = call(A.delete_file, "core", "", "core/rules.md", E)
+cr = A.read_file("core", "", "core/rules.md", E)
+A.save_file("core", "", "core/rules.md", cr["text"] + "- новое общее правило\n", cr["hash"], E)
+import pathlib
+r["rules_synced"] = "новое общее правило" in (pathlib.Path.home() / ".claude" / "CLAUDE.md").read_text("utf-8")
+A.handle("/api/station/journal/add", {"id": "core", "text": "запись из интерфейса"}, E, {})
+cd = A.core_detail()
+r["core_journal"] = cd["journal"][0]["text"] == "запись из интерфейса" and cd["next"] == ["MCP-сервер"]
+r["core_files"] = sorted(x["path"] for x in cd["files"])
+r["core_search"] = sorted(set(x["scope"] for x in A.search("Понять задачу")))
 r["skill"] = A.new_item("skill", "client-report", "Отчёт клиенту", E)["path"]
 r["skill_read"] = "client-report" in A.read_file("skill", "client-report", "SKILL.md", E)["text"]
 r["agent"] = A.new_item("agent", "reviewer", "Проверяет изменения", E)["path"]
@@ -228,10 +258,16 @@ print(json.dumps(r, ensure_ascii=False))
     check(res.get("badjson") == {"error": 400} and res.get("wrongid") == {"error": 400}, "карточка проекта проверяется перед сохранением")
     check(res.get("newnote") is True and res.get("dupnote") == {"error": 409}, "новая заметка создаётся, повторная — не затирает")
     check(res.get("delrules") == {"error": 403} and res.get("delnote") is True, "удалять можно только заметки и память")
-    check(res.get("doc") == {"error": 403}, "в документах доступны только docs/*.md, AGENTS.md, README.md")
+    check(res.get("doc") == {"error": 403}, "в ядре доступны только core/, docs/*.md, AGENTS.md, README.md")
+    check(res.get("core_read") == "# Роль" and res.get("core_note") is True and res.get("core_delnote") is True
+          and res.get("core_delrules") == {"error": 403}, "ядро: чтение, заметки создаются и удаляются, правила не удаляются")
+    check(res.get("rules_synced") is True, "сохранение общих правил сразу обновляет глобальные инструкции")
+    check(res.get("core_journal") is True, "журнал ядра: запись из интерфейса и «Дальше»")
+    check(res.get("core_files") == ["core/journal.md", "core/orchestrator.md", "core/rules.md"], "файлы ядра — без лишнего")
+    check(res.get("core_search") == ["core"], "поиск находит текст в ядре")
     check(res.get("skill") == "SKILL.md" and res.get("skill_read") and res.get("agent") == "reviewer.md", "скил и агент создаются из шаблона")
     check(res.get("next") == ["ускорить письмо", "бэкап базы"], "«Дальше» берётся из последней записи журнала")
-    check(res.get("search", 0) >= 1, "поиск по станции находит запись журнала")
+    check(res.get("search", 0) >= 1, "поиск по Базе находит запись журнала")
     check(res.get("ov") == ["demo"] and res.get("gates") == ["deploy", "publish"], "сводка и карточка проекта собираются")
 
     print("хук: правила проекта — только с подтверждением")

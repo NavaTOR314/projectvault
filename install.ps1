@@ -1,4 +1,4 @@
-﻿# Установка «Сейфа проектов». Запуск: powershell -ExecutionPolicy Bypass -File install.ps1
+﻿# Установка Базы (сейф доступов, проекты, ядро оркестраторов). Запуск: powershell -ExecutionPolicy Bypass -File install.ps1
 # Повторный запуск безопасен (обновляет то, что уже установлено).
 $ErrorActionPreference = 'Stop'
 $App = $PSScriptRoot
@@ -7,7 +7,7 @@ $Py = Join-Path $Venv 'Scripts\python.exe'
 $Pyw = Join-Path $Venv 'Scripts\pythonw.exe'
 $Bin = Join-Path $App 'bin'
 
-Write-Host 'Сейф проектов — установка' -ForegroundColor Cyan
+Write-Host 'База — установка' -ForegroundColor Cyan
 
 # 1. Python-окружение
 if (-not (Test-Path $Py)) {
@@ -28,18 +28,20 @@ if (-not (($userPath -split ';') -contains $Bin)) {
 
 # 3. Ярлык на рабочем столе
 $desktop = [Environment]::GetFolderPath('Desktop')
-$lnk = Join-Path $desktop 'Сейф проектов.lnk'
+$lnk = Join-Path $desktop 'База.lnk'
+$old = Join-Path $desktop 'Сейф проектов.lnk'  # прежнее название ярлыка
+if (Test-Path $old) { Remove-Item $old }
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($lnk)
 $sc.TargetPath = $Pyw
 $sc.Arguments = "`"$(Join-Path $App 'vault.py')`" ui"
 $sc.WorkingDirectory = $App
 $sc.IconLocation = "$env:SystemRoot\System32\imageres.dll,54"
-$sc.Description = 'Сейф проектов — доступы клиентов'
+$sc.Description = 'База — проекты, доступы клиентов, ядро оркестраторов'
 $sc.Save()
 Write-Host "  Ярлык: $lnk"
 
 # 4. Защита в Claude Code
 & $Py (Join-Path $App 'setup_claude.py') $Py
 Write-Host ''
-Write-Host 'Готово. Откройте ярлык «Сейф проектов» на рабочем столе и создайте мастер-пароль.' -ForegroundColor Green
+Write-Host 'Готово. Откройте ярлык «База» на рабочем столе и создайте мастер-пароль.' -ForegroundColor Green

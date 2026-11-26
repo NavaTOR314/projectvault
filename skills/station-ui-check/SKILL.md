@@ -1,16 +1,16 @@
 ---
 name: station-ui-check
-description: Проверка интерфейса станции перед показом пользователю — на демо-копии с тестовым сейфом, запущенной как настоящая (без консоли). Используй после любой правки ui/ или station_api.py.
+description: Проверка интерфейса Базы перед показом пользователю — на демо-копии с тестовым сейфом, запущенной как настоящая (без консоли). Используй после любой правки ui/ или station_api.py.
 ---
 
-# Проверка интерфейса станции
+# Проверка интерфейса Базы
 
 Настоящий сейф открыть нельзя (мастер-пароль только у пользователя) — проверяем на копии.
 
 ## Шаги
 
 1. Тесты: `.venv\Scripts\python.exe tests\test_station.py` и `tests\test_e2e.py` — зелёные.
-2. Демо-копия (в scratchpad): папки `station` (копия `projects, skills, docs, memory, AGENTS.md, README.md`),
+2. Демо-копия (в scratchpad): папки `station` (копия `core, projects, skills, agents, docs, AGENTS.md, README.md`),
    `data`, `home`. В PowerShell задать `VAULT_HOME`, `VAULT_STATION`, `VAULT_PORT=47851`, `USERPROFILE=<home>` и
    запустить **`pythonw.exe server.py`** (`Start-Process`) — как настоящий сервер, без консоли: так видно
    всплывающие окна терминала, если какой-то вызов git/php забыли запускать с `CREATE_NO_WINDOW`.

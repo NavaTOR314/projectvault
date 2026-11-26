@@ -22,6 +22,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 APP_DIR = Path(__file__).resolve().parent
+
+
+def code_stamp() -> str:
+    """Версия кода Базы — время последней правки её .py-файлов. По ней видно, что сервер устарел."""
+    return str(max(int(p.stat().st_mtime) for p in APP_DIR.glob("*.py")))
 PORT = int(os.environ.get("VAULT_PORT", "47821"))
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 GROUP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")

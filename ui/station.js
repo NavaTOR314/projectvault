@@ -1,9 +1,9 @@
 "use strict";
-// Станция в интерфейсе: проекты (обзор, журнал, знания, доступы), скилы и агенты, поиск, запуск проверок.
+// База в интерфейсе: ядро (инструкции оркестраторов), проекты (обзор, журнал, знания, доступы), скилы и агенты, поиск, запуск проверок.
 // Данные кэшируются: переключения мгновенные, свежие данные подтягиваются в фоне и перерисовывают только своё место.
 // Весь текст — через textContent / h(); Markdown собирается в DOM без innerHTML.
 
-const ST = { pid: null, ptab: "overview", kfile: null, pq: "", pfilter: "active",
+const ST = { pid: null, ptab: "overview", kfile: null, pq: "", pfilter: "active", ctab: "docs", cfile: null,
   skind: "skill", sk: null, skfile: null, sq: "", dirty: false, editing: false };
 const CACHE = new Map();   // ключ → { data, s (JSON), at }
 const FRESH_MS = 4000;     // моложе — не перезапрашиваем
@@ -52,6 +52,7 @@ function cached(key, fetcher, build, opts = {}) {
 function invalidate(prefix) { for (const k of [...CACHE.keys()]) if (k.startsWith(prefix)) CACHE.get(k).at = 0; }
 const getOverview = () => api("/api/station/overview", {});
 const getProject = (id) => api("/api/station/project", { id });
+const getCore = () => api("/api/station/core", {});
 
 // Перерисовка с сохранением прокрутки, если остаёмся на том же месте
 let lastPlace = "";
@@ -59,10 +60,10 @@ function stationGo(tab, opts = {}) {
   if (!guard()) return;
   setDirty(false); ST.editing = false;
   S.tab = tab;
-  for (const k of ["pid", "ptab", "kfile", "skind", "sk", "skfile"]) if (opts[k] !== undefined) ST[k] = opts[k];
+  for (const k of ["pid", "ptab", "kfile", "skind", "sk", "skfile", "ctab", "cfile"]) if (opts[k] !== undefined) ST[k] = opts[k];
   render();
 }
-function placeKey() { return [S.tab, ST.pid, ST.ptab, ST.kfile, ST.skind, ST.sk, ST.skfile].join("|"); }
+function placeKey() { return [S.tab, ST.pid, ST.ptab, ST.kfile, ST.skind, ST.sk, ST.skfile, ST.ctab, ST.cfile].join("|"); }
 function keepScroll(fn) {
   const key = placeKey(); const y = window.scrollY; const sideEl = document.querySelector(".side");
   const sy = sideEl ? sideEl.scrollTop : 0;
@@ -166,7 +167,7 @@ function viewProjects() {
     const first = ov.projects.find(p => p.status === "active") || ov.projects[0];
     if (first) { setTimeout(() => stationGo("projects", { pid: first.id }), 0); return h("div"); }
     return h("div", { class: "empty-state" }, h("h2", {}, "Проектов пока нет"),
-      h("p", { class: "muted" }, "Проект — это папка с кодом клиента. Библиотека знаний и доступы появятся в станции, в папке ничего не изменится."),
+      h("p", { class: "muted" }, "Проект — это папка с кодом клиента. Библиотека знаний и доступы появятся в Базе, в папке ничего не изменится."),
       h("button", { class: "btn primary", onclick: () => newProject() }, "+ Новый проект"));
   }, { cls: "card detail" });
   return h("main", { class: "ws" }, side, detail);
@@ -251,7 +252,7 @@ function entryView(e) {
   return h("article", { class: "entry" }, h("div", { class: "row s" }, h("b", {}, e.at), h("span", { class: "chip" + (e.by === "я" ? " info" : "") }, e.by || "—")), md(e.text));
 }
 
-function projJournal(p) {
+function projJournal(p, key = "project:" + p.id) {
   const ta = h("textarea", { placeholder: "Новая запись: что сделано, что решили, что дальше…", oninput: (e) => setDirty(!!e.target.value.trim()) });
   const authors = [...new Set(p.journal.map(e => e.by).filter(Boolean))];
   let who = "";
@@ -261,7 +262,7 @@ function projJournal(p) {
   const save = async () => {
     if (!ta.value.trim()) return;
     await api("/api/station/journal/add", { id: p.id, text: ta.value }); setDirty(false);
-    invalidate("project:" + p.id); invalidate("overview"); toast("Записано"); render();
+    invalidate(key); invalidate("overview"); toast("Записано"); render();
   };
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.ctrlKey) save(); });
   return h("div", { class: "stack" },
@@ -288,25 +289,27 @@ function prefetchFiles(p) {
   }
 }
 function projKnowledge(p) {
-  if (!ST.kfile || !p.files.some(f => f.path === ST.kfile)) ST.kfile = p.files.some(f => f.path === "README.md") ? "README.md" : (p.files[0] || {}).path;
+  // выбор не затираем: в кэше может ещё не быть только что созданной заметки — свежие данные придут следом
+  const kf = ST.kfile && p.files.some(f => f.path === ST.kfile) ? ST.kfile : p.files.some(f => f.path === "README.md") ? "README.md" : (p.files[0] || {}).path;
   const tree = h("nav", { class: "tree" }, KNOW_GROUPS.map(([title, test, names]) => {
     const files = p.files.filter(f => test(f.path));
     if (!files.length && title !== "Заметки") return null;
     return h("div", { class: "grp" }, h("div", { class: "row between" }, h("span", { class: "gt" }, title),
-      title === "Заметки" ? h("button", { class: "btn small ghost", title: "Новая заметка", onclick: () => newNote(p) }, "+") : null),
-      files.map(f => h("button", { class: "file" + (f.path === ST.kfile ? " on" : ""), title: f.path, onclick: () => { if (f.path !== ST.kfile) stationGo("projects", { kfile: f.path }); } },
-        h("span", {}, names[f.path] || prettyName(f.path)))));
+      title === "Заметки" ? h("button", { class: "btn small ghost", title: "Новая заметка", onclick: () => newNote("project", p.id, "notes/",
+        (path) => { invalidate("project:" + p.id); stationGo("projects", { ptab: "knowledge", kfile: path }); }) }, "+") : null),
+      files.map(f => h("button", { class: "file" + (f.path === kf ? " on" : ""), title: f.path, onclick: () => { if (f.path !== kf) stationGo("projects", { kfile: f.path }); } },
+        h("span", {}, names[f.path] || f.title || prettyName(f.path)))));
   }));
-  return h("div", { class: "know" }, tree, h("div", { class: "card pad viewer" }, ST.kfile ? fileView("project", p.id, ST.kfile, {
+  return h("div", { class: "know" }, tree, h("div", { class: "card pad viewer" }, kf ? fileView("project", p.id, kf, {
     onSaved: () => { invalidate("project:" + p.id); invalidate("overview"); } }) : h("p", { class: "muted" }, "Файлов нет")));
 }
-function newNote(p) {
+function newNote(scope, id, dir, go) {
   const name = h("input", { type: "text", placeholder: "Например: Идеи для блога" });
   modal("Новая заметка", close => [h("label", { class: "f" }, h("span", {}, "Название"), name),
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: async () => {
-      const n = translit(name.value) || "zametka"; const path = `notes/${n}.md`;
-      await api("/api/station/file/save", { scope: "project", id: p.id, path, text: `# ${name.value || n}\n\n`, hash: null });
-      close(); invalidate("project:" + p.id); stationGo("projects", { ptab: "knowledge", kfile: path });
+      const n = translit(name.value) || "zametka"; const path = `${dir}${n}.md`;
+      await api("/api/station/file/save", { scope, id, path, text: `# ${name.value || n}\n\n`, hash: null });
+      close(); go(path);
     } }, "Создать"))]);
   setTimeout(() => name.focus(), 0);
 }
@@ -329,19 +332,20 @@ function fileView(scope, id, path, opts = {}) {
   let cur = null;
   const show = (data) => {
     cur = data; ST.editing = false;
-    const canDel = (scope === "project" && /^(notes|memory)\//.test(path)) || scope === "memory";
+    const canDel = (scope === "project" && /^(notes|memory)\//.test(path)) || (scope === "core" && /^core\/(notes|memory)\//.test(path));
     let body;
     if (isMd) body = md(cur.text);
     else if (/\.json$/i.test(path)) { let t = cur.text; try { t = JSON.stringify(JSON.parse(cur.text), null, 2); } catch { } body = h("pre", { class: "code" }, t); }
     else body = h("pre", { class: "code" }, cur.text);
-    box.replaceChildren(
+    box.replaceChildren(...[  // replaceChildren(null) печатает «null» — пустые части убираем
       h("div", { class: "fhead row between" }, h("span", { class: "muted s" }, `изменён ${ago(cur.mtime)}`),
         h("div", { class: "row" }, canDel ? h("button", { class: "btn small ghost danger", onclick: del }, "Удалить") : null,
           h("button", { class: "btn small", onclick: edit }, "Изменить"))),
       policy ? h("div", { class: "note warn" }, path === "project.json"
         ? "Правила работы с проектом: проверки, условия выкладки, охрана доступов. Нейросеть сама их не меняет — только вы."
         : "Сценарий действия: запускается через «vault do» с доступами из сейфа. Меняйте осознанно.") : null,
-      body);
+      opts.hint ? h("div", { class: "note" }, opts.hint) : null,
+      body].filter(Boolean));
   };
   function edit() {
     ST.editing = true;
@@ -369,9 +373,12 @@ function fileView(scope, id, path, opts = {}) {
     setTimeout(() => ta.focus(), 0);
   }
   async function del() {
-    if (!confirm(`Удалить «${prettyName(path)}»? Вернуть можно из истории git станции.`)) return;
+    if (!confirm(`Удалить «${prettyName(path)}»? Вернуть можно из истории git Базы.`)) return;
     await api("/api/station/file/delete", { scope, id, path }); CACHE.delete(key); toast("Удалено");
-    if (scope === "project") { invalidate("project:" + id); ST.kfile = null; render(); } else if (opts.onSaved) opts.onSaved();
+    const owner = CACHE.get(scope === "core" ? "core" : "project:" + id);  // убрать файл из кэша, чтобы его не читали заново
+    if (owner && owner.data.files) owner.data.files = owner.data.files.filter(f => f.path !== path);
+    if (scope === "project") { invalidate("project:" + id); ST.kfile = null; render(); }
+    else if (scope === "core") { invalidate("core"); ST.cfile = null; render(); } else if (opts.onSaved) opts.onSaved();
   }
   const hit = CACHE.get(key);
   let shown = hit ? hit.s : null;
@@ -421,7 +428,7 @@ function newProject(pre = {}) {
   const folder = h("input", { type: "text", class: "mono", value: pre.folder || "", placeholder: "C:\\Projects\\acme-shop" });
   const err = h("div", { class: "err" });
   modal("Новый проект", close => [
-    h("p", { class: "muted s" }, "Папка с кодом должна уже существовать. В ней ничего не появится: библиотека проекта создаётся в станции, доступы — в сейфе."),
+    h("p", { class: "muted s" }, "Папка с кодом должна уже существовать. В ней ничего не появится: библиотека проекта создаётся в Базе, доступы — в сейфе."),
     h("label", { class: "f" }, h("span", {}, "Название"), title), h("label", { class: "f" }, h("span", {}, "Клиент"), client),
     h("label", { class: "f" }, h("span", {}, "Папка с кодом"), folder), err,
     h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: async () => {
@@ -496,23 +503,61 @@ function newItem(kind) {
   setTimeout(() => title.focus(), 0);
 }
 
-// ---------- документы станции (в настройках)
-function stationSettingsCard() {
-  return h("div", { class: "card section" }, h("h2", {}, "Станция: документы и память"),
-    cached("overview", getOverview, (ov) => [
-      h("p", { class: "muted s" }, "Документы — как устроена станция и как работает оркестратор. Память — что Claude помнит о вас и станции между разговорами."),
-      h("div", { class: "files2" },
-        h("div", {}, h("div", { class: "gt" }, "Документы"), ov.docs.map(d => h("button", { class: "file", onclick: () => openFileModal("doc", "", d.path) }, h("span", {}, d.path)))),
-        h("div", {}, h("div", { class: "gt" }, "Память оркестратора"), ov.memory.length ? ov.memory.map(d => h("button", { class: "file", onclick: () => openFileModal("memory", "", d.path) }, h("span", {}, prettyName(d.path))))
-          : h("p", { class: "muted" }, "Пусто"))),
-    ]));
+// ---------- ЯДРО: инструкции оркестраторов
+const CORE_GROUPS = [
+  ["Оркестратор", f => ["AGENTS.md", "core/orchestrator.md", "core/rules.md"].includes(f),
+    { "AGENTS.md": "Точка входа", "core/orchestrator.md": "Роль оркестратора", "core/rules.md": "Общие правила" }],
+  ["Заметки", f => f.startsWith("core/notes/"), {}],
+  ["Память Claude", f => f.startsWith("core/memory/"), { "core/memory/MEMORY.md": "Оглавление памяти" }],
+  ["Документы", f => f === "README.md" || f.startsWith("docs/"), { "README.md": "Руководство", "docs/ARCHITECTURE.md": "Архитектура" }],
+];
+const CORE_ORDER = ["core/orchestrator.md", "core/rules.md", "AGENTS.md"];
+const CORE_HINT = {
+  "AGENTS.md": "Стартовый файл: его первым читает любая нейросеть, открытая в папке Базы (Claude — через CLAUDE.md).",
+  "core/orchestrator.md": "Роль оркестратора: Claude получает её в начале каждой сессии в папке Базы, остальные — по команде vault context.",
+  "core/rules.md": "Эти правила получают все нейросети во всех проектах: после сохранения они сразу попадают в глобальные инструкции Claude, Codex и Gemini.",
+};
+function viewCore() {
+  return h("main", { class: "ws one" }, cached("core", getCore, coreDetail, { cls: "card detail" }));
+}
+function coreDetail(c) {
+  setTimeout(() => {  // инструкции ядра подгружаем заранее — открываются мгновенно
+    for (const f of c.files) if (/\.md$/i.test(f.path) && f.size < 60000 && f.path !== "core/journal.md") {
+      const key = `file:core::${f.path}`;
+      if (!CACHE.has(key)) fetchShared(key, () => api("/api/station/file/read", { scope: "core", id: "", path: f.path })).catch(() => {});
+    }
+  }, 300);
+  const tabs = [["docs", "Инструкции"], ["journal", "Журнал"]];
+  return [
+    h("div", { class: "phead" }, h("div", {}, h("h1", {}, "Ядро"),
+      h("div", { class: "muted s" }, "Инструкции оркестраторов: с них начинает любая нейросеть в папке Базы. Общие правила действуют во всех проектах."))),
+    h("nav", { class: "subtabs" }, tabs.map(([k, l]) => h("button", { class: ST.ctab === k ? "on" : "", onclick: () => { if (ST.ctab !== k) stationGo("core", { ctab: k }); } },
+      l, k === "journal" && c.journal.length ? h("span", { class: "cnt" }, c.journal.length) : null))),
+    ST.ctab === "journal" ? projJournal(c, "core") : coreDocs(c),
+  ];
+}
+function coreDocs(c) {
+  const has = (f) => c.files.some(x => x.path === f);
+  const cf = ST.cfile && has(ST.cfile) ? ST.cfile : CORE_ORDER.find(has) || (c.files[0] || {}).path;
+  const tree = h("nav", { class: "tree" }, CORE_GROUPS.map(([title, test, names]) => {
+    let files = c.files.filter(f => test(f.path));
+    if (title === "Оркестратор") files = CORE_ORDER.map(p => files.find(f => f.path === p)).filter(Boolean);
+    if (!files.length && title !== "Заметки") return null;
+    return h("div", { class: "grp" }, h("div", { class: "row between" }, h("span", { class: "gt" }, title),
+      title === "Заметки" ? h("button", { class: "btn small ghost", title: "Новая заметка", onclick: () => newNote("core", "", "core/notes/",
+        (path) => { invalidate("core"); stationGo("core", { ctab: "docs", cfile: path }); }) }, "+") : null),
+      files.map(f => h("button", { class: "file" + (f.path === cf ? " on" : ""), title: f.path, onclick: () => { if (f.path !== cf) stationGo("core", { cfile: f.path }); } },
+        h("span", {}, names[f.path] || f.title || prettyName(f.path)))));
+  }));
+  return h("div", { class: "know" }, tree, h("div", { class: "card pad viewer" }, cf ? fileView("core", "", cf, {
+    hint: CORE_HINT[cf], onSaved: () => invalidate("core") }) : h("p", { class: "muted" }, "Файлов нет")));
 }
 
 // ---------- поиск
 function openSearch() {
   if (!(S.state && S.state.authed)) return;
   const q = h("input", { type: "text", placeholder: "Слово из заметки, журнала, правила, скила…" });
-  const res = h("div", { class: "results" }, h("p", { class: "muted s" }, "Ищет по библиотекам всех проектов, скилам, агентам, документам и памяти."));
+  const res = h("div", { class: "results" }, h("p", { class: "muted s" }, "Ищет по ядру, библиотекам всех проектов, скилам и агентам."));
   let t, closeFn;
   q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(go, 200); });
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { const first = res.querySelector("button.hit"); if (first) first.click(); } });
@@ -521,7 +566,7 @@ function openSearch() {
     const r = await api("/api/station/search", { q: q.value });
     if (!r.results.length) return res.replaceChildren(h("p", { class: "muted" }, "Ничего не найдено"));
     res.replaceChildren(...r.results.map(x => h("button", { class: "hit", onclick: () => openHit(x) },
-      h("div", { class: "row s muted" }, { project: "проект " + x.id, skill: "скил", agent: "агент", doc: "документ", memory: "память" }[x.scope], " · ", prettyName(x.path)),
+      h("div", { class: "row s muted" }, { project: "проект " + x.id, skill: "скил", agent: "агент", core: "ядро" }[x.scope], " · ", prettyName(x.path)),
       h("div", {}, x.snippet))));
   }
   function openHit(x) {
@@ -530,7 +575,7 @@ function openSearch() {
     if (x.scope === "project") stationGo("projects", { pid: x.id, ptab: x.path === "journal.md" ? "journal" : "knowledge", kfile: x.path });
     else if (x.scope === "skill") stationGo("skills", { skind: "skill", sk: x.id, skfile: x.path });
     else if (x.scope === "agent") stationGo("skills", { skind: "agent", sk: x.path });
-    else openFileModal(x.scope, "", x.path);
+    else if (x.scope === "core") stationGo("core", { ctab: x.path === "core/journal.md" ? "journal" : "docs", cfile: x.path });
   }
   modal("Поиск", close => { closeFn = close; return [q, res]; }, "wide");
   setTimeout(() => q.focus(), 0);
@@ -540,6 +585,6 @@ document.addEventListener("keydown", (e) => {
 });
 // Нейросети меняют файлы, пока вас нет: при возвращении на вкладку — тихо сверить данные (без правок в процессе)
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && !ST.editing && S.state && S.state.authed && ["projects", "skills"].includes(S.tab)
+  if (document.visibilityState === "visible" && !ST.editing && S.state && S.state.authed && ["core", "projects", "skills"].includes(S.tab)
     && !document.getElementById("modal-root").children.length) render();
 });

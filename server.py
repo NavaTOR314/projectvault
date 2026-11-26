@@ -210,7 +210,7 @@ def ui_api(path: str, body: dict, handler: "Handler") -> dict:
         raise ApiError(401, "Сейф заблокирован")
     V.touch()
 
-    if path.startswith("/api/station/"):  # станция: файлы и запуск — без блокировки сейфа (команды vault сами ходят в сервер)
+    if path.startswith("/api/station/"):  # База: файлы и запуск — без блокировки сейфа (команды vault сами ходят в сервер)
         with V.lock:
             groups = {g["name"]: {"id": g["id"], "title": g["title"], "section": g["section"], "status": g["status"],
                                   "folder": g.get("folder", ""), "secrets": [s["name"] for s in g["secrets"]]}
@@ -378,7 +378,7 @@ def require_unlocked():
 def cli_api(path: str, body: dict, query: dict) -> dict:
     if path == "/api/cli/status":
         return {"unlocked": V.unlocked, "url": f"http://127.0.0.1:{core.PORT}",
-                "initialized": V.file.exists()}
+                "initialized": V.file.exists(), "code": CODE}
     require_unlocked()
     V.touch()
     if path == "/api/cli/doctor":  # долгий поиск по диску — без блокировки сейфа
@@ -739,6 +739,9 @@ class ExclusiveServer(ThreadingHTTPServer):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+
+CODE = core.code_stamp()  # версия кода, на которой запущен сервер (vault ui перезапускает устаревший)
 
 
 def main():

@@ -26,7 +26,7 @@ VAULT_SAFE = re.compile(r"^\s*(?:&\s*)?['\"]?(?:[^\s'\"]*[\\/])?vault(?:\.cmd|\.
 
 MSG = ("ProjectVault: доступ к файлу с секретами заблокирован ({what}). "
        "Не читай секреты напрямую: используй `vault list` (названия), `vault run -- <команда>`, "
-       "`vault render`, `vault ssh`. Если не хватает доступа — попроси пользователя добавить его в «Сейф проектов».")
+       "`vault render`, `vault ssh`. Если не хватает доступа — попроси пользователя добавить его в сейф Базы (vault ui).")
 
 
 def norm(p: str) -> str:
@@ -42,7 +42,7 @@ def load_protected():
 
 
 STATION = os.path.dirname(os.path.abspath(__file__))
-# Правила проектов станции: карточка (условия действий, охрана доступов) и сценарии действий
+# Правила проектов Базы: карточка (условия действий, охрана доступов) и сценарии действий
 POLICY_RE = re.compile(r"[\\/]projects[\\/][^\\/]+[\\/](project\.json$|actions([\\/]|$))", re.I)
 POLICY_CMD_RE = re.compile(r"project\.json|[\\/]actions[\\/]", re.I)
 
@@ -56,7 +56,7 @@ def ask(what: str):
     """Не запрещать, а спросить человека: правила проекта меняются только с его согласия."""
     sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "ask",
-        "permissionDecisionReason": f"Станция: изменение правил проекта ({what}) — только с подтверждением пользователя"}}) + "\n")
+        "permissionDecisionReason": f"База: изменение правил проекта ({what}) — только с подтверждением пользователя"}}) + "\n")
     sys.stdout.flush()
     sys.exit(0)
 

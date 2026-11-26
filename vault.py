@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -26,10 +27,10 @@ import station
 import vault_core as core
 
 HELP = """\
-Станция — проекты, проверки, действия (архитектура: docs/ARCHITECTURE.md):
+База — проекты, ядро, проверки, действия (архитектура: docs/ARCHITECTURE.md):
 
   vault projects                            реестр проектов: папки, статус, кто занял, последние действия
-  vault context [-g ПРОЕКТ]                 контекст проекта для нейросети (по текущей папке) или станции
+  vault context [-g ПРОЕКТ]                 контекст проекта для нейросети (по текущей папке) или Базы
   vault init ПРОЕКТ [--title Т] [--client К]
                                             зарегистрировать текущую папку как проект (в папке ничего не создаётся)
   vault note [-g ПРОЕКТ] ТЕКСТ [--by КТО]   запись в журнал проекта
@@ -38,9 +39,9 @@ HELP = """\
                                             выполнить действие проекта (deploy и т.п.) через ограничители
   vault claim [-g ПРОЕКТ] --by КТО [--task ЗАДАЧА] / vault release [--force]
                                             занять / освободить проект (один исполнитель на проект)
-  vault sync                                подключить скилы и агентов станции к Claude (и Codex/Gemini)
+  vault sync                                подключить скилы, агентов и общие правила Базы к Claude (и Codex/Gemini)
 
-Сейф проектов — доступы:
+Сейф — доступы:
 
   vault ui                                  открыть интерфейс (и запустить сервер)
   vault status                              состояние сейфа
@@ -78,7 +79,7 @@ def die(msg: str, code: int = 2) -> None:
     if sys.stderr is None or sys.stdout is None:  # запуск без консоли (ярлык) — показать окно
         try:
             import ctypes
-            ctypes.windll.user32.MessageBoxW(None, msg, "Сейф проектов", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, msg, "База", 0x10)
         except (OSError, AttributeError):
             pass
     else:
@@ -216,7 +217,7 @@ def current_project(arg: str | None) -> dict:
             return p
     except station.StationError as e:
         die(str(e))
-    die("эта папка не зарегистрирована в станции: укажите -g <проект> или выполните vault init <код>. Список: vault projects")
+    die("эта папка не зарегистрирована в Базе: укажите -g <проект> или выполните vault init <код>. Список: vault projects")
     raise SystemExit
 
 
@@ -403,7 +404,7 @@ def cmd_text(argv: list[str], hidden: list) -> str:
 
 # Личные исключения git (.git/info/exclude): действуют только на этом компьютере и не попадают в репозиторий
 LOCAL_EXCLUDES = [
-    "# станция: локальные исключения (в репозиторий не попадают)",
+    "# База: локальные исключения (в репозиторий не попадают)",
     ".claude/", ".env", ".env.*", "!.env.example", "*.pem", "*.key", "*.p12", "*.pfx",
 ]
 
@@ -485,16 +486,41 @@ def protect_file(path: Path) -> None:
     except ValueError:
         return
     # Чтение закрывает хук Claude (protected.json); от git — личное исключение, не .gitignore заказчика
-    exclude_add(root, ["# станция: файлы, собранные из сейфа", "/" + rel])
+    exclude_add(root, ["# База: файлы, собранные из сейфа", "/" + rel])
 
 
 # ---------------------------------------------------------------- команды
 
+def _stop_stale_server() -> bool:
+    """Сервер запущен на старом коде (Базу обновили) — остановить. Сейф при этом заблокируется."""
+    sess = _session()
+    if not sess:
+        return False
+    try:
+        code, st = _request("/api/cli/status", None, sess, timeout=5)
+    except (urllib.error.URLError, OSError):
+        return False
+    if code != 200 or st.get("code") == core.code_stamp():
+        return False
+    try:  # pid — того сервера, что ответил с ключом из session.json; запись сейфа атомарна (os.replace)
+        os.kill(int(sess["pid"]), signal.SIGTERM)
+    except (OSError, KeyError, ValueError):
+        return False
+    for _ in range(50):
+        if not _port_alive(core.PORT):
+            return True
+        time.sleep(0.1)
+    return True
+
+
 def c_ui(a):
     url = f"http://127.0.0.1:{core.PORT}"
+    restarted = _port_alive(core.PORT) and _stop_stale_server()
     if not _port_alive(core.PORT):  # интерфейсу ключ сессии не нужен — достаточно, что сервер слушает
         start_server()
     webbrowser.open(url)
+    if restarted:
+        out("Код Базы обновился — сервер перезапущен, сейф заблокирован.")
     out(f"Сейф открыт в браузере: {url}")
 
 
@@ -973,17 +999,19 @@ def claude_slug(folder: Path) -> str:
 
 
 def link_claude_memory(p: dict) -> str:
-    """Память Claude по проекту живёт в станции: ~/.claude/projects/<slug>/memory → projects/<id>/memory."""
+    """Память Claude по проекту живёт в Базе: ~/.claude/projects/<slug>/memory → projects/<id>/memory."""
     if os.name != "nt":
         return "память Claude: связка поддерживается только в Windows"
     target = Path(p["_dir"]) / "memory"
     target.mkdir(parents=True, exist_ok=True)
     link = Path.home() / ".claude" / "projects" / claude_slug(Path(p["folder"])) / "memory"
     link.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(link) and not link.exists():  # связка осталась, а папка переехала
+        os.rmdir(link)
     if link.exists() or link.is_symlink():
         try:
             if link.resolve() == target.resolve():
-                return "память Claude уже хранится в станции"
+                return "память Claude уже хранится в Базе"
         except OSError:
             pass
         if link.is_dir() and not os.path.islink(link):
@@ -995,7 +1023,7 @@ def link_claude_memory(p: dict) -> str:
                 return f"память Claude: в {link} остались файлы с теми же именами — перенесите вручную"
             link.rmdir()
     r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, check=False)
-    return "память Claude по проекту хранится в станции" if r.returncode == 0 else f"память Claude: не удалось связать папки ({r.stdout.strip() or r.stderr.strip()})"
+    return "память Claude хранится в Базе" if r.returncode == 0 else f"память Claude: не удалось связать папки ({r.stdout.strip() or r.stderr.strip()})"
 
 
 LEGACY_MARK = "# Доступы этого проекта — только через «Сейф проектов» (vault)"
@@ -1007,12 +1035,12 @@ def c_init(a):
     if not folder.is_dir():
         die(f"нет папки {folder}")
     if station.in_station(folder):
-        die("это папка станции, а не проекта: выполните vault init в папке с кодом проекта")
+        die("это папка Базы, а не проекта: выполните vault init в папке с кодом проекта")
     try:
         p = station.create_project(pid, str(folder), title=a.title or "", client=a.client or "")
     except station.StationError as e:
         die(str(e))
-    out(f"Проект «{p.get('title')}» ({pid}): библиотека в станции — {p['_dir']}")
+    out(f"Проект «{p.get('title')}» ({pid}): библиотека в Базе — {p['_dir']}")
     res = _soft_call("/api/cli/ensure-group", {"group": p.get("vault_group") or pid, "section": a.section,
                                                "title": a.title or p.get("title"), "folder": str(folder)})
     out("  сейф: группа доступов «%s» %s" % (p.get("vault_group") or pid,
@@ -1051,7 +1079,7 @@ def c_init(a):
     out("В папке проекта новых файлов нет. Контекст для нейросети: vault context")
 
 
-# ---------------------------------------------------------------- станция
+# ---------------------------------------------------------------- База
 
 def _by(a) -> str:
     return (getattr(a, "by", None) or os.environ.get("VAULT_AGENT") or "").strip()
@@ -1108,16 +1136,19 @@ def c_context(a):
         out(station.project_context(current_project(a.g)))
         return
     text, _ = station.context_for(Path.cwd())
-    out(text or "Эта папка не относится к станции. Проекты: vault projects; зарегистрировать папку: vault init <код>")
+    out(text or "Эта папка не относится к Базе. Проекты: vault projects; зарегистрировать папку: vault init <код>")
 
 
 def c_note(a):
-    p = current_project(a.g)
+    if a.g == "core" or (not a.g and not station.project_for_path(Path.cwd()) and station.in_station(Path.cwd())):
+        p = station.core_entity()  # в папке Базы — журнал ядра
+    else:
+        p = current_project(a.g)
     try:
         station.note_add(p, " ".join(a.text), _by(a))
     except station.StationError as e:
         die(str(e))
-    out(f"Записано в журнал {p['id']}.")
+    out("Записано в журнал ядра." if p["id"] == "core" else f"Записано в журнал {p['id']}.")
 
 
 def c_check(a):
@@ -1182,9 +1213,9 @@ def c_do(a):
         commit = (st.get("commit") or "")[:7]
         if code == 0:
             station.record_action(p["id"], a.action, st.get("commit"), by)
-            station.note_add(p, f"vault do {a.action}: коммит {commit} — успешно", by or "станция")
+            station.note_add(p, f"vault do {a.action}: коммит {commit} — успешно", by or "база")
         else:
-            station.note_add(p, f"vault do {a.action}: коммит {commit} — ОШИБКА (код {code})", by or "станция")
+            station.note_add(p, f"vault do {a.action}: коммит {commit} — ОШИБКА (код {code})", by or "база")
     sys.exit(code)
 
 
@@ -1226,7 +1257,7 @@ def _to_recycle_bin(path: Path) -> bool:
 
 
 def c_legacy(a):
-    """Старые копии сейфа (до переезда в папку станции): показать или убрать в Корзину."""
+    """Старые копии сейфа (до переезда в папку Базы): показать или убрать в Корзину."""
     items = [Path(p).parent for p in core.legacy_vaults()]
     if not items:
         out("Старых копий сейфа нет.")
@@ -1247,33 +1278,10 @@ def c_legacy(a):
         out(f"  {d}: " + ("в Корзине" if _to_recycle_bin(d) else "не удалось (папка занята?)"))
 
 
-SYNC_BEGIN, SYNC_END = "<!-- station:begin -->", "<!-- station:end -->"
-
-
-def _global_instruction() -> str:
-    return (f"{SYNC_BEGIN}\n# Станция (C:\\Projects\\ProjectVault)\n\n"
-            "Перед началом работы в любой папке выполни `vault context`: если папка — проект станции, ты получишь "
-            "описание, правила, журнал, проверки и действия проекта; если это папка станции — список проектов.\n"
-            "- Секреты — только через `vault run/ssh/render/do`, значения не выводить и не просить в чат.\n"
-            "- Заметки и рабочие файлы — в библиотеке проекта в станции, не в папке кода.\n"
-            "- Выкладка — только `vault check`, затем `vault do <действие>`.\n"
-            "- В конце работы: `vault note \"итог\" --by <кто>`.\n"
-            f"{SYNC_END}\n")
-
-
-def _write_marked(path: Path, block: str) -> None:
-    text = path.read_text("utf-8") if path.exists() else ""
-    if SYNC_BEGIN in text and SYNC_END in text:
-        text = text[:text.index(SYNC_BEGIN)] + block.strip() + text[text.index(SYNC_END) + len(SYNC_END):]
-    else:
-        text = (text.rstrip() + "\n\n" if text.strip() else "") + block
-    path.write_text(text, "utf-8")
-
-
 def c_sync(a):
     home = Path.home()
-    # память Claude для сессий в папке станции (оркестратор) — тоже в станции: <станция>/memory
-    out("  станция: " + link_claude_memory({"_dir": str(station.root()), "folder": str(station.root())}))
+    # память Claude для сессий в папке Базы (оркестратор) — в ядре: core/memory
+    out("  ядро: " + link_claude_memory({"_dir": str(station.core_dir()), "folder": str(station.root())}))
     sk_dir = home / ".claude" / "skills"
     sk_dir.mkdir(parents=True, exist_ok=True)
     for s in station.skills():
@@ -1298,15 +1306,13 @@ def c_sync(a):
             continue
         shutil.copy2(src, dst)
         out(f"  агент {src.stem}: подключён к Claude")
-    for tool, fname in ((".codex", "AGENTS.md"), (".gemini", "GEMINI.md")):
-        d = home / tool
-        if d.is_dir():
-            _write_marked(d / fname, _global_instruction())
-            out(f"  {tool[1:].capitalize()}: инструкция станции в {d / fname}")
-        else:
+    done = station.sync_rules(home)
+    out("  общие правила (core/rules.md): " + (", ".join(done) if done else "ни одна нейросеть не найдена"))
+    for tool in (".codex", ".gemini"):
+        if not (home / tool).is_dir():
             out(f"  {tool[1:].capitalize()}: не установлен (после установки повторите vault sync)")
     if not station.skills() and not station.agents():
-        out("В станции пока нет скилов и агентов (папки skills/, agents/).")
+        out("В Базе пока нет скилов и агентов (папки skills/, agents/).")
 
 
 # ---------------------------------------------------------------- разбор аргументов

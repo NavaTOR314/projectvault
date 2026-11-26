@@ -213,6 +213,22 @@ def main():
     check(any(i["action"] == "run" for i in r["items"]), "журнал записывает использование")
     check(TOKEN not in json.dumps(r), "журнал не содержит значений")
 
+    print("Ярлык перезапускает устаревший сервер:")
+    sess_file = TMP / "data" / "session.json"
+    pid0 = json.loads(sess_file.read_text())["pid"]
+    ui_cmd = ("import webbrowser, vault; webbrowser.open = lambda u: None; {}vault.c_ui(None)")
+    def run_ui(patch=""):
+        r = subprocess.run([PY, "-c", ui_cmd.format(patch)], cwd=APP, env=ENV, capture_output=True,
+                           text=True, encoding="utf-8")
+        return r.returncode, r.stdout + r.stderr
+    code, outp = run_ui()
+    check(code == 0 and json.loads(sess_file.read_text())["pid"] == pid0, "сервер на свежем коде не трогается")
+    code, outp = run_ui("vault.core.code_stamp = lambda: 'новый'; ")
+    pid1 = json.loads(sess_file.read_text())["pid"]
+    check(code == 0 and pid1 != pid0 and "перезапущен" in outp, "сервер на старом коде перезапущен")
+    _, outp = vault("status", cwd=proj)
+    check("заблокирован" in outp, "после перезапуска сейф заблокирован")
+
 
 try:
     main()
