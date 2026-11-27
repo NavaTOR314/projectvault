@@ -79,7 +79,8 @@ def check_path(path: str, cwd: str, protected):
     if re.search(r"[\\/]localcache[\\/]local[\\/]projectvault([\\/]|$)", full, re.I):
         block("папка данных сейфа")
     for item in protected:
-        if full == norm(item["path"]):
+        p = norm(item["path"])
+        if full == p or (item.get("dir") and full.startswith(p + os.sep)):  # закрытая папка — и всё внутри неё
             block(os.path.basename(item["path"]))
     if SECRET_FILE.search(full):
         block(os.path.basename(full))
@@ -103,6 +104,12 @@ def check_command(cmd: str, cwd: str, protected):
         if cwd_n == root or cwd_n.startswith(root + os.sep):
             rel = os.path.relpath(p, cwd_n) if p.startswith(cwd_n) else None
             base = os.path.basename(p)
+            if item.get("dir"):  # имя папки короткое («secrets») — только целым словом пути, не подстрокой
+                edge = r"(^|[\s'\"\\=])"
+                tail = r"($|[\\\s'\";|)])"
+                if (rel and re.search(edge + re.escape(rel) + tail, low)) or re.search(edge + re.escape(base) + tail, low):
+                    block(base)
+                continue
             if (rel and rel in low) or re.search(r"(^|[\s'\"\\=])" + re.escape(base) + r"($|[\s'\";|)])", low):
                 block(os.path.basename(item["path"]))
     m = CMD_SECRET_FILE.search(cmd)

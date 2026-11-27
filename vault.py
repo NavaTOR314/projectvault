@@ -60,7 +60,7 @@ HELP = """\
                                             с командой — сохранить, только если она успешна
                                             (новое значение в $VAULT_NEW_VALUE)
   vault scan [--staged] [ПУТЬ ...]          проверить файлы на утёкшие секреты
-  vault protect ФАЙЛ ...                    запретить Claude читать файл
+  vault protect ФАЙЛ|ПАПКА ...              запретить Claude читать файл или папку целиком
   vault doctor                              проверка надёжности: копии, утечки, маскирование, защита
   vault backup ПАПКА                        зашифрованная копия сейфа (облако, флешка)
   vault legacy [--remove]                   старые копии сейфа (до переезда) — показать / убрать в Корзину
@@ -486,7 +486,7 @@ def protect_file(path: Path) -> None:
     except ValueError:
         return
     # Чтение закрывает хук Claude (protected.json); от git — личное исключение, не .gitignore заказчика
-    exclude_add(root, ["# База: файлы, собранные из сейфа", "/" + rel])
+    exclude_add(root, ["# База: файлы, собранные из сейфа", "/" + rel + ("/" if path.is_dir() else "")])
 
 
 # ---------------------------------------------------------------- команды
@@ -834,9 +834,9 @@ def c_protect(a):
     for f in a.files:
         p = Path(f)
         if not p.exists():
-            die(f"нет файла: {p}")
+            die(f"нет файла или папки: {p}")
         protect_file(p)
-        out(f"Защищён: {p.resolve()}")
+        out(f"Защищена папка (и всё, что в ней появится): {p.resolve()}" if p.is_dir() else f"Защищён: {p.resolve()}")
 
 
 def _lan_ip() -> str | None:

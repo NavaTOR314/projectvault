@@ -427,6 +427,65 @@ def _read(path: Path, limit: int) -> str:
     return t if len(t) <= limit else t[:limit] + "\n…(обрезано, полный текст: " + str(path) + ")"
 
 
+# Лимиты строк для инструкций, которые нейросеть читает каждую сессию (идея Фрэнка из axleapp, 27.11.2026):
+# длинное — в журнал или в правило модуля, которое читается по требованию
+LIMITS = {"project_rules": 60, "project_readme": 40, "module_rule": 150, "core_rules": 80, "orchestrator": 120}
+
+
+def _paths_list(text: str) -> list[str]:
+    """`paths:` из шапки правила — списком строк «  - путь» или через запятую в одной строке."""
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return []
+    lines, res, inside = m.group(1).splitlines(), [], False
+    for line in lines:
+        if re.match(r"^paths\s*:", line):
+            rest = line.split(":", 1)[1].strip()
+            if rest:
+                return [x.strip().strip('"').strip("'") for x in rest.strip("[]").split(",") if x.strip()]
+            inside = True
+        elif inside and re.match(r"^\s+-\s*", line):
+            res.append(re.sub(r"^\s+-\s*", "", line).strip().strip('"').strip("'"))
+        elif inside:
+            break
+    return res
+
+
+def module_rules(p: dict) -> list[dict]:
+    """Правила модулей проекта: projects/<id>/rules/*.md с `paths:` — читаются, только когда трогают эти пути."""
+    res = []
+    for f in sorted((Path(p["_dir"]) / "rules").glob("*.md")):
+        text = f.read_text("utf-8")
+        fm = _frontmatter(text)
+        res.append({"name": f.stem, "description": fm.get("description", "") or _title(text, f.stem),
+                    "paths": _paths_list(text), "path": str(f), "lines": len(text.splitlines())})
+    return res
+
+
+def _lines(path: Path) -> int:
+    return len(path.read_text("utf-8").splitlines()) if path.is_file() else 0
+
+
+def overload(p: dict | None = None) -> list[str]:
+    """Инструкции длиннее лимита — нейросеть тратит на них контекст каждую сессию."""
+    items = []
+    if p:
+        d = Path(p["_dir"])
+        items += [(d / "rules.md", LIMITS["project_rules"]), (d / "README.md", LIMITS["project_readme"])]
+        items += [(Path(r["path"]), LIMITS["module_rule"]) for r in module_rules(p)]
+    else:
+        items += [(core_dir() / "rules.md", LIMITS["core_rules"]), (core_dir() / "orchestrator.md", LIMITS["orchestrator"])]
+    return [f"{f}: {_lines(f)} строк при лимите {lim}" for f, lim in items if _lines(f) > lim]
+
+
+def _overload_block(p: dict | None = None) -> list[str]:
+    over = overload(p)
+    if not over:
+        return []
+    return ["", "## Перегруз инструкций (сократи: устаревшее — в журнал, модульное — в rules/<модуль>.md с paths:)"] + \
+           [f"- {x}" for x in over]
+
+
 def _skills_block() -> list[str]:
     sk, ag = skills(), agents()
     out = []
@@ -458,6 +517,12 @@ def project_context(p: dict) -> str:
         lines += ["", "## Описание", desc]
     if rules:
         lines += ["", "## Правила проекта", rules]
+    mr = module_rules(p)
+    if mr:
+        lines += ["", "## Правила модулей (прочитай файл, прежде чем трогать эти пути)"]
+        lines += [f"- {r['name']} — {r['description']} · пути: {', '.join(r['paths']) or 'не указаны'}  ({r['path']})"
+                  for r in mr]
+    lines += _overload_block(p)
     checks = p.get("checks") or {}
     acts = p.get("actions") or {}
     if checks or acts:
@@ -518,6 +583,7 @@ def station_context() -> str:
     nxt = next_items(core_entity())
     if nxt:
         lines += ["", "## Дальше по самой Базе (журнал ядра)"] + [f"- {x}" for x in nxt]
+    lines += _overload_block()
     sb = _skills_block()
     if sb:
         lines += [""] + sb

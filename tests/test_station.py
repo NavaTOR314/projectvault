@@ -88,6 +88,22 @@ try:
     code, o = vault("context", cwd=ST)
     check("demo" in o and "оркестратор" in o.lower(), "в папке Базы — контекст оркестратора со списком проектов")
     check("### Порядок" in o and "MCP-сервер" in o, "в контексте оркестратора — роль из ядра и «Дальше» по Базе")
+    check("Перегруз инструкций" not in o, "короткие инструкции — без предупреждения о перегрузе")
+    (ST / "projects" / "demo" / "rules").mkdir()
+    (ST / "projects" / "demo" / "rules" / "booking.md").write_text(
+        '---\ndescription: Брони — статусы и касса\npaths:\n  - "App/Booking/**"\n  - "tools/booking_test.php"\n---\n\n# Брони\n',
+        "utf-8")
+    (ST / "projects" / "demo" / "rules" / "pos.md").write_text("---\npaths: App/Pos/**, App/Api/Pos/**\n---\n\n# Кассы\n", "utf-8")
+    code, o = vault("context")
+    check("## Правила модулей" in o and "booking — Брони — статусы и касса · пути: App/Booking/**, tools/booking_test.php" in o,
+          "контекст проекта: правило модуля — строкой с путями, без текста правила")
+    check("pos — Кассы · пути: App/Pos/**, App/Api/Pos/**" in o, "пути через запятую и название из заголовка")
+    rp = ST / "projects" / "demo" / "rules.md"
+    saved = rp.read_text("utf-8")
+    rp.write_text("# Правила\n" + "- правило\n" * 70, "utf-8")
+    code, o = vault("context")
+    check("Перегруз инструкций" in o and "71 строк при лимите 60" in o, "длинный rules.md — предупреждение о перегрузе")
+    rp.write_text(saved, "utf-8")
     code, o = vault("context", cwd=TMP)
     check("не относится к Базе" in o, "чужая папка — честное сообщение")
     r = subprocess.run([PY, str(APP / "vault.py"), "context", "--hook"], input=json.dumps({"cwd": str(PROJ)}),
@@ -290,6 +306,28 @@ print(json.dumps(r, ensure_ascii=False))
     check('"ask"' in o, "команда, меняющая project.json, — спросить человека")
     code, o = run_hook({"tool_name": "PowerShell", "tool_input": {"command": "vault do deploy"}, "cwd": str(APP)})
     check(o.strip() == "", "команды станции — без вопросов")
+
+    print("закрытая папка целиком")
+    sec = PROJ / "secrets"
+    sec.mkdir()
+    (sec / "old.txt").write_text("x", "utf-8")
+    code, o = vault("protect", str(sec))
+    check(code == 0 and "Защищена папка" in o, "vault protect принимает папку")
+    check("/secrets/" in (PROJ / ".git" / "info" / "exclude").read_text("utf-8"), "папка — в личных исключениях git")
+    (sec / "new.txt").write_text("x", "utf-8")  # появился после закрытия
+
+    def hook_env(payload):
+        r = subprocess.run([PY, str(hook)], input=json.dumps(payload), env=ENV, capture_output=True, text=True, encoding="utf-8")
+        return r.returncode
+
+    check(hook_env({"tool_name": "Read", "tool_input": {"file_path": str(sec / "new.txt")}, "cwd": str(PROJ)}) == 2,
+          "файл, появившийся в закрытой папке позже, тоже не читается")
+    check(hook_env({"tool_name": "Read", "tool_input": {"file_path": str(PROJ / "index.php")}, "cwd": str(PROJ)}) == 0,
+          "файлы рядом с закрытой папкой читаются")
+    check(hook_env({"tool_name": "Bash", "tool_input": {"command": "cat secrets/new.txt"}, "cwd": str(PROJ)}) == 2,
+          "команда с путём внутрь закрытой папки — отказ")
+    check(hook_env({"tool_name": "Bash", "tool_input": {"command": "git grep -n secretsauce"}, "cwd": str(PROJ)}) == 0,
+          "похожее слово в команде — не отказ")
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 

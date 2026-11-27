@@ -1,0 +1,12 @@
+{
+  "id": "axleapp",
+  "title": "AXLE — платформа ботов и CRM для заведений",
+  "client": "ООО Аксле (передан другом на ведение)",
+  "status": "active",
+  "folder": "C:\\Projects\\axleapp",
+  "repo": "",
+  "vault_group": "axleapp",
+  "checks": {},
+  "actions": {},
+  "guard": {}
+}

@@ -326,6 +326,8 @@ def add_protected(path: Path, root: Path | None) -> None:
     items = load_protected()
     key = os.path.normcase(str(path.resolve()))
     if not any(os.path.normcase(i["path"]) == key for i in items):
-        items.append({"path": str(path.resolve()), "root": str(root.resolve()) if root else None,
-                      "added": now_iso()})
+        item = {"path": str(path.resolve()), "root": str(root.resolve()) if root else None, "added": now_iso()}
+        if path.is_dir():
+            item["dir"] = True  # закрыта папка целиком, вместе с файлами, которые появятся позже
+        items.append(item)
         protected_file().write_text(json.dumps(items, ensure_ascii=False, indent=1), "utf-8")
