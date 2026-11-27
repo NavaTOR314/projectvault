@@ -96,7 +96,19 @@ def setup_settings(python: str):
                 found = True
     if not found:
         ups.append({"hooks": [rt]})
-    deny = data.setdefault("permissions", {}).setdefault("deny", [])
+    # Stop: 5+ сообщений пользователя без сводки в Базе → попросить Claude записать её (страховка сводок разговоров)
+    sh = {"type": "command", "command": python, "args": [str(APP / "vault.py"), "context", "--stop-hook"], "timeout": 10}
+    stop = data["hooks"].setdefault("Stop", [])
+    found = False
+    for entry in stop:
+        for i, hk in enumerate(entry.get("hooks", [])):
+            text = hk.get("command", "") + " ".join(hk.get("args", []))
+            if "vault.py" in text and "--stop-hook" in text:
+                entry["hooks"][i] = sh
+                found = True
+    if not found:
+        stop.append({"hooks": [sh]})
+    deny =data.setdefault("permissions", {}).setdefault("deny", [])
     data_rule = "Read(" + (APP / "data").as_posix() + "/**)"
     for rule in ("Read(~/AppData/Local/ProjectVault/**)", data_rule):
         if rule not in deny:

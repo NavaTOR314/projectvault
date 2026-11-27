@@ -133,8 +133,96 @@ def create_project(pid: str, folder: str, title: str = "", client: str = "", vau
         (d / name).mkdir(exist_ok=True)
     (d / "README.md").write_text(f"# {p['title']}\n\nОписание проекта: что это, для кого, стек, где что лежит.\n", "utf-8")
     (d / "rules.md").write_text("# Правила проекта\n\n- \n", "utf-8")
+    (d / "status.md").write_text(STATUS_TPL, "utf-8")
     (d / "journal.md").write_text(f"# Журнал: {p['title']}\n", "utf-8")
     return load_project(pid)
+
+
+def _clean_name(s: str, limit: int, what: str) -> str:
+    s = " ".join(str(s or "").split())
+    if not s:
+        raise StationError(f"{what}: напишите название")
+    if len(s) > limit:
+        raise StationError(f"{what}: не длиннее {limit} знаков")
+    return s
+
+
+def rename_project(pid: str, title: str) -> dict:
+    """Новое название проекта (только title в карточке; код проекта, папки и доступы не меняются)."""
+    if not ID_RE.match(pid or ""):
+        raise StationError("неверный код проекта")
+    p = load_project(pid)
+    p["title"] = _clean_name(title, 120, "название проекта")
+    save_project(p)
+    return p
+
+
+# ---------------------------------------------------------------- группы проектов (список в интерфейсе)
+
+def _groups_file() -> Path:
+    return projects_dir() / "groups.json"
+
+
+def load_groups() -> list[dict]:
+    """Группы в списке проектов, по порядку: [{"name": "Подработки", "projects": ["axleapp"]}].
+    Проект — не больше чем в одной группе; проекты без группы интерфейс показывает над группами."""
+    try:
+        data = json.loads(_groups_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    out, seen = [], set()
+    for g in data.get("groups", []) if isinstance(data, dict) else []:
+        if not isinstance(g, dict) or not isinstance(g.get("name"), str) or not g["name"].strip():
+            continue
+        ids = [x for x in g.get("projects") or [] if isinstance(x, str) and x not in seen]
+        seen.update(ids)
+        out.append({"name": g["name"], "projects": ids})
+    return out
+
+
+def _find_group(groups: list[dict], name: str) -> dict | None:
+    key = " ".join(str(name or "").split()).casefold()
+    return next((g for g in groups if g["name"].casefold() == key), None)
+
+
+def edit_groups(op: str, name: str = "", new: str = "", pid: str = "") -> list[dict]:
+    """create — новая группа; rename — name → new; delete — группа исчезает, её проекты остаются без группы;
+    move — проект pid в группу name (её нет — создаётся), пустое name — убрать проект из групп."""
+    groups = load_groups()
+    g = _find_group(groups, name) if name else None
+    if op in ("rename", "delete") and not g:
+        raise StationError(f"нет группы «{name}»")
+    if op == "create":
+        name = _clean_name(name, 60, "группа")
+        if g:
+            raise StationError(f"группа «{g['name']}» уже есть")
+        groups.append({"name": name, "projects": []})
+    elif op == "rename":
+        new = _clean_name(new, 60, "группа")
+        other = _find_group(groups, new)
+        if other and other is not g:
+            raise StationError(f"группа «{other['name']}» уже есть")
+        g["name"] = new
+    elif op == "delete":
+        groups.remove(g)
+    elif op == "move":
+        if not ID_RE.match(pid or ""):
+            raise StationError("неверный код проекта")
+        load_project(pid)  # проект должен быть в Базе
+        for x in groups:
+            x["projects"] = [i for i in x["projects"] if i != pid]
+        if name:
+            if not g:
+                g = {"name": _clean_name(name, 60, "группа"), "projects": []}
+                groups.append(g)
+            g["projects"].append(pid)
+    else:
+        raise StationError("неизвестная операция с группами")
+    known = {p["id"] for p in all_projects()}
+    groups = [{"name": x["name"], "projects": [i for i in x["projects"] if i in known]} for x in groups]
+    projects_dir().mkdir(parents=True, exist_ok=True)
+    _groups_file().write_text(json.dumps({"groups": groups}, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    return groups
 
 
 # ---------------------------------------------------------------- журнал
@@ -176,6 +264,13 @@ def next_items(p: dict) -> list[str]:
         if m:
             return [re.sub(r"^\s*[-*]\s+", "", ln).strip() for ln in m.group(1).splitlines() if ln.strip()]
     return []
+
+
+def first_line(text: str, limit: int = 160) -> str:
+    """Первая содержательная строка записи журнала без разметки — для справки и оглавлений."""
+    line = next((x.strip() for x in text.splitlines() if x.strip()), "")
+    line = re.sub(r"[*`#>]+", "", line).strip()
+    return line if len(line) <= limit else line[:limit].rstrip() + "…"
 
 
 def journal_tail(p: dict, n: int = 10) -> str:
@@ -430,6 +525,17 @@ def _read(path: Path, limit: int) -> str:
 # Лимиты строк для инструкций, которые нейросеть читает каждую сессию (идея Фрэнка из axleapp, 27.11.2026):
 # длинное — в журнал или в правило модуля, которое читается по требованию
 LIMITS = {"project_rules": 60, "project_readme": 40, "module_rule": 150, "core_rules": 80, "orchestrator": 120}
+# «Сейчас» проекта меряем в знаках: лимит в строках не держит размер, если строки — абзацы (урок CLAUDE.md AXLE)
+STATUS_MAX = 3000
+STATUS_TPL = "# Сейчас\n\n**Цель:** \n\n**Где остановились:** \n\n**Дальше:**\n- \n\n**Открытые вопросы:**\n- \n"
+
+
+def _status_text(p: dict) -> str:
+    """«Сейчас» проекта без заголовка; пустой шаблон — как нет файла."""
+    def body(t: str) -> str:
+        return re.sub(r"^#\s*Сейчас\s*\n", "", t.strip()).strip()
+    st = body(_read(Path(p["_dir"]) / "status.md", STATUS_MAX + 1000))
+    return "" if st == body(STATUS_TPL) else st
 
 
 def _paths_list(text: str) -> list[str]:
@@ -475,7 +581,11 @@ def overload(p: dict | None = None) -> list[str]:
         items += [(Path(r["path"]), LIMITS["module_rule"]) for r in module_rules(p)]
     else:
         items += [(core_dir() / "rules.md", LIMITS["core_rules"]), (core_dir() / "orchestrator.md", LIMITS["orchestrator"])]
-    return [f"{f}: {_lines(f)} строк при лимите {lim}" for f, lim in items if _lines(f) > lim]
+    res = [f"{f}: {_lines(f)} строк при лимите {lim}" for f, lim in items if _lines(f) > lim]
+    st = Path(p["_dir"]) / "status.md" if p else None
+    if st and st.is_file() and len(st.read_text("utf-8").strip()) > STATUS_MAX:
+        res.append(f"{st}: {len(st.read_text('utf-8').strip())} знаков при лимите {STATUS_MAX}")
+    return res
 
 
 def _overload_block(p: dict | None = None) -> list[str]:
@@ -498,7 +608,7 @@ def _skills_block() -> list[str]:
     return out
 
 
-def project_context(p: dict) -> str:
+def project_context(p: dict, skills: bool = True) -> str:
     d = Path(p["_dir"])
     lk = get_lock(p["id"])
     st = load_state(p["id"]).get("actions", {})
@@ -520,8 +630,10 @@ def project_context(p: dict) -> str:
     mr = module_rules(p)
     if mr:
         lines += ["", "## Правила модулей (прочитай файл, прежде чем трогать эти пути)"]
-        lines += [f"- {r['name']} — {r['description']} · пути: {', '.join(r['paths']) or 'не указаны'}  ({r['path']})"
-                  for r in mr]
+        def short(ps: list[str]) -> str:  # у Claude правила подхватываются сами; список — для остальных, коротко
+            return (", ".join(ps[:2]) + (f" …+{len(ps) - 2}" if len(ps) > 2 else "")) if ps else "не указаны"
+        lines += [f"- {r['name']} — {r['description']} · пути: {short(r['paths'])}" for r in mr]
+        lines.append(f"  (файлы — {Path(p['_dir']) / 'rules'}; у Claude подхватываются сами из .claude/rules папки кода)")
     lines += _overload_block(p)
     checks = p.get("checks") or {}
     acts = p.get("actions") or {}
@@ -546,21 +658,32 @@ def project_context(p: dict) -> str:
     guard = p.get("guard") or {}
     if guard.get("secrets"):
         lines.append(f"- доступы {', '.join(guard['secrets'])} выдаются только через: {', '.join('vault ' + x for x in guard.get('allow', ['do']))}")
-    jt = journal_tail(p, 8)
-    if jt:
-        lines += ["", "## Последние записи журнала", jt]
+    lines += ["", f"## Сейчас ({d / 'status.md'} — в конце работы перепиши целиком, до {STATUS_MAX} знаков; старое — в журнал)"]
+    st = _status_text(p)
+    if st:
+        lines.append(st)
+    else:
+        nxt = next_items(p)
+        lines.append("Не заполнено — заполни в конце этой работы." + (" «Дальше» из журнала:" if nxt else ""))
+        lines += [f"- {x}" for x in nxt]
+    recent = journal_entries(p)[:3]
+    if recent:
+        lines += ["", f"## Последние записи журнала (по строке; весь журнал — {d / 'journal.md'}, искать — git grep)"]
+        lines += [f"- {e['at']} · {e['by'] or '—'}: {first_line(e['text'])}" for e in recent]
     lines += ["", "## Как работать",
               "- Секреты: только `vault run/ssh/render/do`, значения не выводить. Не хватает доступа — попросить пользователя добавить его в сейф.",
               "- Перед выкладкой: `vault check`, затем `vault do <действие>`; отказ объясняет, что сделать.",
               "- В папку кода не класть заметки, отчёты, инструкции для нейросетей: заказчик получает только код и README.",
-              f"- В конце работы: `vault note \"что сделано, что не проверено\" --by <кто>`; если занимал проект — `vault release`."]
-    sb = _skills_block()
+              "- В конце работы и после любого обсуждения, даже без правок: перепиши «Сейчас» (status.md) и запиши сводку "
+              "`vault note \"…\" --by <кто>` по разделам Тема / Обсуждали / Решили / Открыто / Дальше. "
+              "Общее, не про этот проект, — в журнал ядра: `vault note -g core`. Если занимал проект — `vault release`."]
+    sb = _skills_block() if skills else []
     if sb:
         lines += [""] + sb
     return "\n".join(lines)
 
 
-def station_context() -> str:
+def station_context(skills: bool = True) -> str:
     """Контекст оркестратора: роль из ядра, проекты, что дальше по самой Базе, скилы и агенты."""
     lines = ["# База — точка входа (оркестратор)",
              f"Папка Базы: {root()}. Ядро (роль, общие правила, журнал, память): core/. Архитектура: docs/ARCHITECTURE.md.",
@@ -584,7 +707,7 @@ def station_context() -> str:
     if nxt:
         lines += ["", "## Дальше по самой Базе (журнал ядра)"] + [f"- {x}" for x in nxt]
     lines += _overload_block()
-    sb = _skills_block()
+    sb = _skills_block() if skills else []
     if sb:
         lines += [""] + sb
     return "\n".join(lines)
@@ -623,10 +746,79 @@ def sync_rules(home: Path | None = None) -> list[str]:
     return done
 
 
-def context_for(path: str | Path) -> tuple[str, dict | None]:
+# ---------------------------------------------------------------- сводки разговоров (страховка)
+
+NUDGE_TURNS = 5  # столько сообщений пользователя без сводки в Базе — и Claude просят её записать
+# команда `vault note` (в том числе .\bin\vault.cmd и python vault.py), но не текст «`vault note`» внутри кода или Markdown
+_NOTE_RE = re.compile(r"(?:^|[\s;&|(])(?:[\w.:\\/-]*[\\/])?vault(?:\.cmd|\.py)?[\"']?\s+note\b", re.M)
+_SYS_PROMPT_RE = re.compile(r"^\s*<(command-|local-command|system-reminder|task-notification|side-sessions|ci-monitor|bash-)")
+
+
+def turns_since_summary(transcript: str | Path) -> tuple[int, int]:
+    """(всего сообщений пользователя, из них после последней сводки `vault note`) в переписке Claude."""
+    total = n = 0
+    try:
+        fh = open(transcript, encoding="utf-8", errors="replace")
+    except OSError:
+        return 0, 0
+    with fh:
+        for line in fh:
+            note = '"tool_use"' in line and " note" in line
+            if not note and not ('"type":"user"' in line or '"type": "user"' in line):
+                continue  # быстрый отсев: переписка бывает в десятки МБ, а хук работает после каждого ответа
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            content = (d.get("message") or {}).get("content")
+            if d.get("type") == "assistant" and isinstance(content, list):
+                # только команда оболочки: правка файла, где написано «vault note», сводкой не считается
+                if any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in ("Bash", "PowerShell")
+                       and _NOTE_RE.search(str((b.get("input") or {}).get("command", ""))) for b in content):
+                    n = 0
+            elif d.get("type") == "user" and not d.get("isMeta"):
+                texts = [content] if isinstance(content, str) else \
+                    [b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text"]
+                if any(t.strip() and not _SYS_PROMPT_RE.match(t) for t in texts):
+                    n += 1
+                    total += 1
+    return total, n
+
+
+def summary_nudge(data: dict) -> str:
+    """Stop-хук Claude: текст просьбы записать сводку разговора или пусто, если просить не надо."""
+    if data.get("stop_hook_active"):
+        return ""  # Claude уже продолжает по просьбе хука — второй раз не просим
+    cwd = data.get("cwd") or os.getcwd()
+    p = project_for_path(cwd)
+    if not p and not in_station(cwd):
+        return ""  # папка не из Базы — сводку писать некуда
+    total, since = turns_since_summary(data.get("transcript_path") or "")
+    if since < NUDGE_TURNS:
+        return ""
+    # уже просили и Claude решил, что записывать нечего, — следующая просьба не раньше чем через NUDGE_TURNS сообщений
+    sid = re.sub(r"[^\w-]", "", str(data.get("session_id") or "")) or "x"
+    mark = _state_dir("nudge") / f"{sid}.json"
+    try:
+        last = json.loads(mark.read_text("utf-8")).get("at_turn", -NUDGE_TURNS)
+    except (OSError, ValueError):
+        last = -NUDGE_TURNS
+    if total - last < NUDGE_TURNS:
+        return ""
+    mark.write_text(json.dumps({"at_turn": total}), "utf-8")
+    where =f"`vault note -g {p['id']} \"…\" --by claude`, «Сейчас» — {project_dir(p['id']) / 'status.md'}" if p \
+        else "про проект — `vault note -g <код> \"…\" --by claude`, общее и про Базу — `vault note -g core \"…\" --by claude`"
+    return (f"База: с последней сводки прошло {NUDGE_TURNS}+ сообщений пользователя. Если в разговоре было "
+            "то, что пригодится другой нейросети или человеку (обсуждения, решения, планы), запиши сводку по разделам "
+            f"Тема / Обсуждали / Решили / Открыто / Дальше: {where}; при необходимости перепиши «Сейчас» проекта. "
+            "Если ничего такого не было — ничего не записывай и закончи ход одной короткой фразой.")
+
+
+def context_for(path: str | Path, skills: bool = True) -> tuple[str, dict | None]:
+    """skills=False — для хука Claude: скилы и агентов Базы он и так видит своим списком (их связывает vault sync)."""
     p = project_for_path(path)
     if p:
-        return project_context(p), p
+        return project_context(p, skills), p
     if in_station(path):
-        return station_context(), None
+        return station_context(skills), None
     return "", None

@@ -44,6 +44,9 @@ try:
     (PROJ / "index.php").write_text("<?php echo 1;\n")
     git("add", "-A"); git("commit", "-q", "-m", "init")
 
+    (PROJ / ".claude" / "rules").mkdir(parents=True)  # своё правило модуля в папке кода — должно переехать в Базу
+    (PROJ / ".claude" / "rules" / "forms.md").write_text('---\npaths:\n  - "forms/**"\n  - "api/**"\n  - "x/**"\n---\n# Формы\n', "utf-8")
+
     print("init")
     code, o = vault("init", "demo", "--title", "Демо-сайт", "--client", "Клиент")
     check(code == 0, "vault init без сервера сейфа работает")
@@ -55,6 +58,13 @@ try:
     mem = HOME / ".claude" / "projects" / ("".join(c if c.isalnum() else "-" for c in str(PROJ))) / "memory"
     check(mem.exists() and mem.resolve() == (ST / "projects" / "demo" / "memory").resolve(),
           "память Claude по проекту связана с библиотекой станции")
+    rl = PROJ / ".claude" / "rules"
+    check((ST / "projects" / "demo" / "rules" / "forms.md").is_file() and rl.resolve() == (ST / "projects" / "demo" / "rules").resolve()
+          and (rl / "forms.md").is_file(), "правила модулей переехали в Базу, в папке кода — связка (Claude подхватывает их по путям)")
+    code, o = vault("init", "demo")
+    check("правила модулей уже в Базе" in o, "повторный vault init связку не трогает")
+    ctx = vault("context", "-g", "demo")[1]
+    check("- forms — Формы · пути: forms/**, api/** …+1" in ctx, "в справке правило модуля — одной строкой, пути сокращены")
 
     pj = ST / "projects" / "demo" / "project.json"
     p = json.loads(pj.read_text("utf-8"))
@@ -89,7 +99,7 @@ try:
     check("demo" in o and "оркестратор" in o.lower(), "в папке Базы — контекст оркестратора со списком проектов")
     check("### Порядок" in o and "MCP-сервер" in o, "в контексте оркестратора — роль из ядра и «Дальше» по Базе")
     check("Перегруз инструкций" not in o, "короткие инструкции — без предупреждения о перегрузе")
-    (ST / "projects" / "demo" / "rules").mkdir()
+    (ST / "projects" / "demo" / "rules").mkdir(exist_ok=True)  # уже есть: её создал vault init
     (ST / "projects" / "demo" / "rules" / "booking.md").write_text(
         '---\ndescription: Брони — статусы и касса\npaths:\n  - "App/Booking/**"\n  - "tools/booking_test.php"\n---\n\n# Брони\n',
         "utf-8")
@@ -258,8 +268,61 @@ ov = A.overview({})
 r["ov"] = [x["id"] for x in ov["projects"]]
 d = A.project_detail("demo", {}, E)
 r["gates"] = sorted(d["gates"])
+H = lambda path, body: call(A.handle, "/api/station/" + path, body, E, {})
+r["rename"] = H("project/rename", {"id": "demo", "title": "  Демо   сайт 2 "})
+r["rename_card"] = [station.load_project("demo")[k] for k in ("id", "title", "folder")]
+r["rename_empty"] = H("project/rename", {"id": "demo", "title": "   "})
+r["rename_trav"] = H("project/rename", {"id": "../projects/demo", "title": "x"})
+g = lambda **b: H("groups", b)
+r["g_create"] = g(op="create", name="Подработки")
+r["g_dup"] = g(op="create", name=" подработки ")
+r["g_move"] = g(op="move", id="demo", name="Подработки")
+r["g_move_new"] = g(op="move", id="demo", name="Клиенты")
+r["g_rename"] = g(op="rename", name="клиенты", new="Свои")
+r["g_rename_dup"] = g(op="rename", name="Свои", new="Подработки")
+r["g_ov"] = A.overview({})["project_groups"]
+r["g_unknown"] = g(op="move", id="nope", name="Свои")
+r["g_out"] = g(op="move", id="demo", name="")
+r["g_delete"] = g(op="delete", name="Подработки")
+r["g_delete_missing"] = g(op="delete", name="Подработки")
+r["g_badop"] = g(op="drop")
+r["g_projects"] = [x["id"] for x in station.all_projects()]
+# «Сейчас», короткий журнал в справке, скилы только для не-Claude
+pd = station.project_dir("demo"); p = station.load_project("demo")
+r["st_tpl"] = (pd / "status.md").is_file() and "Не заполнено" in station.project_context(p, skills=False)
+(pd / "status.md").write_text("# Сейчас\n\n**Где остановились:** форма готова\n", "utf-8")
+c1, _ = station.context_for(p["folder"], skills=False)
+r["st_in_ctx"] = "форма готова" in c1 and "Не заполнено" not in c1
+r["skills_split"] = ["Скилы Базы" in c1, "Скилы Базы" in station.project_context(p)]
+for i in range(5):
+    station.note_add(p, f"**Запись {i}**\n\nвторая строка {i}", "claude")
+tail = station.project_context(p, skills=False).split("## Последние записи журнала")[1].split("## Как работать")[0]
+r["journal_lines"] = [l.split(": ", 1)[1] for l in tail.splitlines() if l.startswith("- ")]
+(pd / "status.md").write_text("x" * 3100, "utf-8")
+r["st_over"] = any("status.md" in x for x in station.overload(p))
+# Stop-хук: просьба записать сводку после 5 сообщений пользователя без `vault note`
+tr = station.root().parent / "tr.jsonl"
+U = lambda t: json.dumps({"type": "user", "message": {"role": "user", "content": t}}, ensure_ascii=False)
+T = lambda name, inp: json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}, ensure_ascii=False)
+res_ = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}})
+rows = [U("привет"), T("PowerShell", {"command": '.\\bin\\vault.cmd note "итог" --by claude'}), U("<system-reminder>x</system-reminder>"),
+        res_, T("Edit", {"new_string": "vault note -g x"}), T("Bash", {"command": "python - <<EOF\nx = '`vault note \"y\"'\nEOF"})]
+rows += [U(f"вопрос {i}") for i in range(4)]
+tr.write_text("\n".join(rows) + "\n", "utf-8")
+hk = {"cwd": p["folder"], "transcript_path": str(tr), "session_id": "s1"}
+r["nudge_4"] = station.summary_nudge(hk)
+tr.write_text("\n".join(rows + [U("вопрос 5")]) + "\n", "utf-8")
+r["turns"] = list(station.turns_since_summary(tr))
+r["nudge_5"] = "vault note -g demo" in station.summary_nudge(hk)
+r["nudge_again"] = station.summary_nudge(hk)
+r["nudge_active"] = station.summary_nudge({**hk, "session_id": "s2", "stop_hook_active": True})
+r["nudge_outside"] = station.summary_nudge({**hk, "session_id": "s3", "cwd": str(station.root().parent)})
+import subprocess
+cp = subprocess.run([sys.executable, r"%s\vault.py", "context", "--stop-hook"], input=json.dumps({**hk, "session_id": "s4"}),
+                    capture_output=True, text=True, encoding="utf-8")
+r["nudge_cli"] = json.loads(cp.stdout or "{}").get("decision")
 print(json.dumps(r, ensure_ascii=False))
-''' % str(APP)
+''' % (str(APP), str(APP))
     r = subprocess.run([PY, "-c", api_probe], env=ENV, capture_output=True, text=True, encoding="utf-8")
     try:
         res = json.loads(r.stdout.strip().splitlines()[-1])
@@ -285,6 +348,33 @@ print(json.dumps(r, ensure_ascii=False))
     check(res.get("next") == ["ускорить письмо", "бэкап базы"], "«Дальше» берётся из последней записи журнала")
     check(res.get("search", 0) >= 1, "поиск по Базе находит запись журнала")
     check(res.get("ov") == ["demo"] and res.get("gates") == ["deploy", "publish"], "сводка и карточка проекта собираются")
+    check(res.get("rename") == {"ok": True, "title": "Демо сайт 2"} and res.get("rename_card") == ["demo", "Демо сайт 2", str(PROJ)],
+          "переименование меняет только название проекта (код и папка прежние)")
+    check(res.get("rename_empty") == {"error": 400} and res.get("rename_trav") == {"error": 400},
+          "пустое название и чужой путь вместо кода проекта — отказ")
+    check(res.get("g_create") == {"groups": [{"name": "Подработки", "projects": []}]} and res.get("g_dup") == {"error": 400},
+          "группа создаётся, вторая с тем же названием (без учёта регистра) — нет")
+    check(res.get("g_move") == {"groups": [{"name": "Подработки", "projects": ["demo"]}]}, "проект переносится в группу")
+    check(res.get("g_move_new") == {"groups": [{"name": "Подработки", "projects": []}, {"name": "Клиенты", "projects": ["demo"]}]},
+          "перенос в новую группу создаёт её, проект — только в одной группе")
+    check(res.get("g_rename", {}).get("groups", [{}])[-1] == {"name": "Свои", "projects": ["demo"]}
+          and res.get("g_rename_dup") == {"error": 400}, "группа переименовывается, занятое название — отказ")
+    check(res.get("g_ov") == [{"name": "Подработки", "projects": []}, {"name": "Свои", "projects": ["demo"]}], "сводка отдаёт группы")
+    check(res.get("g_unknown") == {"error": 400} and res.get("g_badop") == {"error": 400}, "чужой проект и неизвестная операция — отказ")
+    check(res.get("g_out") == {"groups": [{"name": "Подработки", "projects": []}, {"name": "Свои", "projects": []}]},
+          "проект убирается из групп")
+    check(res.get("g_delete") == {"groups": [{"name": "Свои", "projects": []}]} and res.get("g_delete_missing") == {"error": 400},
+          "группа удаляется")
+    check(res.get("g_projects") == ["demo"], "файл групп не считается проектом")
+    check(res.get("st_tpl") is True and res.get("st_in_ctx") is True, "«Сейчас»: новый проект с пустым шаблоном, заполненное — в справке")
+    check(res.get("skills_split") == [False, True], "скилы — в справке для Codex и Gemini, не в хуке Claude (он видит их сам)")
+    check(res.get("journal_lines") == ["Запись 4", "Запись 3", "Запись 2"], "в справке — 3 последние записи журнала по строке")
+    check(res.get("st_over") is True, "«Сейчас» длиннее 3000 знаков — предупреждение о перегрузе")
+    check(res.get("nudge_4") == "" and res.get("turns") == [6, 5] and res.get("nudge_5") is True,
+          "сводка: просьба только после 5 сообщений пользователя без vault note (служебные и правки файлов не в счёт)")
+    check(res.get("nudge_again") == "" and res.get("nudge_active") == "" and res.get("nudge_outside") == "",
+          "сводка: не просит повторно подряд, по ходу своей просьбы и вне папок Базы")
+    check(res.get("nudge_cli") == "block", "Stop-хук отдаёт решение block с просьбой")
 
     print("хук: правила проекта — только с подтверждением")
     hook = APP / "claude_hook.py"

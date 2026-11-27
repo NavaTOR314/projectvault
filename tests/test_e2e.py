@@ -125,7 +125,9 @@ def main():
     subprocess.run(["git", "init", "-q"], cwd=proj, check=True)
     code, outp = vault("init", "acme", cwd=proj)
     check(code == 0 and (TMP / "station" / "projects" / "acme" / "project.json").exists(), "vault init привязал папку (в станции)")
-    check(sorted(x.name for x in proj.iterdir()) == [".git"], "в папке проекта не появилось файлов")
+    git_st = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True).stdout.strip()
+    check(sorted(x.name for x in proj.iterdir()) == [".claude", ".git"] and git_st == "",
+          "в репозиторий проекта ничего не попадает: только связка .claude/rules, исключённая из git")
     check(".env" in (proj / ".git" / "info" / "exclude").read_text(), "личные исключения git настроены")
     check((proj / ".git" / "hooks" / "pre-commit").exists(), "pre-commit хук установлен")
 

@@ -243,3 +243,41 @@ select.inline { width: auto; padding: 3px 8px; }
 .md table.fm { font-size: 12.5px; margin-bottom: 12px; border-collapse: collapse; background: var(--panel-2); border-radius: 8px; }
 .md table.fm td { padding: 3px 10px; vertical-align: top; } .md table.fm td:first-child { color: var(--muted); font-family: var(--mono); }
 .md a { color: var(--accent); } .md .mdlink { color: var(--accent); border-bottom: 1px dotted var(--accent); }
+
+/* группы проектов и меню «⋯» */
+.iwrap { position: relative; }
+.iwrap .item { padding-right: 32px; }
+.more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; border: 0; background: none;
+  border-radius: 6px; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1; opacity: 0; }
+.iwrap:hover .more, .ghead:hover .more, .more:focus-visible, .more.open { opacity: 1; }
+.more:hover, .more.open { background: var(--line); color: var(--text); }
+.pgroup { margin-top: 8px; border-radius: 8px; }
+.ghead { position: relative; display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 4px 36px 4px 10px; border-radius: 6px;
+  font-size: 12.5px; color: var(--muted); cursor: pointer; user-select: none; }
+.ghead:hover { color: var(--text); }
+.ghead:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ghead .gname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chev { flex: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); transition: transform .15s; }
+.pgroup.shut .chev { transform: rotate(-45deg); }
+.pgroup.shut .gbody { display: none; }
+.pgroup.shut .ghead.has-on { color: var(--accent); font-weight: 600; }
+.gempty { padding: 4px 10px 6px; font-size: 12.5px; color: var(--muted); }
+.pgroup.drop, .loose.drop { background: var(--accent-2); box-shadow: inset 0 0 0 1px var(--accent); }
+.list.dragging .loose:empty { display: grid; place-items: center; min-height: 34px; border: 1px dashed var(--line); border-radius: 8px; }
+.list.dragging .loose:empty::before { content: "Без группы"; font-size: 12.5px; color: var(--muted); }
+input.inline-edit { padding: 6px 9px; }
+.ghead input.inline-edit { padding: 3px 8px; font-size: 13px; color: var(--text); }
+.phead h1.editable { cursor: text; border-radius: 6px; padding: 0 4px; margin-left: -4px; }
+.phead h1.editable:hover { background: var(--panel-2); }
+.phead h1.editable:hover:not(:has(input))::after { content: "✎"; margin-left: 8px; font-size: 15px; font-weight: 400; color: var(--muted); }
+.phead h1 input.inline-edit { width: min(640px, 60vw); padding: 0 4px; font-size: 21px; font-weight: 700; }
+.pmenu { position: fixed; z-index: 40; min-width: 200px; max-width: 300px; padding: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.16); }
+.pmenu button { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; padding: 6px 10px; border-radius: 6px;
+  text-align: left; cursor: pointer; font-size: 13.5px; }
+.pmenu button:hover, .pmenu button:focus-visible { background: var(--panel-2); outline: none; }
+.pmenu button.danger { color: var(--danger); }
+.pmenu .ck { flex: none; width: 14px; color: var(--accent); }
+.pmenu .sep { height: 1px; margin: 4px 2px; background: var(--line); }
+.pmenu .mlabel { padding: 6px 10px 2px; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }

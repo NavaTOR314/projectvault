@@ -27,13 +27,25 @@ function copyText(t) { navigator.clipboard.writeText(t).then(() => toast("Ско
 
 // ---------- кэш: показать сразу, обновить в фоне
 const PENDING = new Map();  // ключ → один общий запрос, сколько бы блоков его ни ждали
+const GEN = new Map();      // ключ → номер правки: ответ, запрошенный до правки, её не затирает
 function fetchShared(key, fetcher) {
-  if (!PENDING.has(key)) PENDING.set(key, fetcher().then(data => {
-    const s = JSON.stringify(data); const old = CACHE.get(key);
-    CACHE.set(key, { data, s, at: Date.now() });
-    return { data, changed: !old || old.s !== s };
-  }).finally(() => PENDING.delete(key)));
+  if (!PENDING.has(key)) {
+    const gen = GEN.get(key) || 0;
+    const pr = fetcher().then(data => {
+      if ((GEN.get(key) || 0) !== gen) return { data, changed: false };
+      const s = JSON.stringify(data); const old = CACHE.get(key);
+      CACHE.set(key, { data, s, at: Date.now() });
+      return { data, changed: !old || old.s !== s };
+    }).finally(() => { if (PENDING.get(key) === pr) PENDING.delete(key); });
+    PENDING.set(key, pr);
+  }
   return PENDING.get(key);
+}
+// Поправить данные в кэше сразу после своей правки (без ожидания свежей сводки); свежие данные подтянутся следом
+function patchCache(key, fn) {
+  GEN.set(key, (GEN.get(key) || 0) + 1); PENDING.delete(key);
+  const hit = CACHE.get(key);
+  if (hit) { fn(hit.data); hit.s = JSON.stringify(hit.data); hit.at = 0; }
 }
 function cached(key, fetcher, build, opts = {}) {
   const box = h("div", { class: opts.cls || "cbox" });
@@ -159,7 +171,8 @@ function gitBadge(p) {
 // ---------- ПРОЕКТЫ
 function viewProjects() {
   const side = h("div", { class: "card side" },
-    h("div", { class: "side-head" }, h("h2", {}, "Проекты"), h("button", { class: "btn small", onclick: () => newProject() }, "+ Новый")),
+    h("div", { class: "side-head" }, h("h2", {}, "Проекты"), h("button", { class: "btn small", onclick: (e) => popMenu(e.currentTarget, [
+      { text: "Проект", run: () => newProject() }, { text: "Группа", run: () => newGroup() }]) }, "+ Новый")),
     cached("overview", getOverview, (ov) => projectList(ov)));
   let detail;
   if (ST.pid) detail = cached("project:" + ST.pid, () => getProject(ST.pid), projectDetail, { cls: "card detail" });
@@ -175,14 +188,21 @@ function viewProjects() {
 
 function projectList(ov) {
   const list = [...ov.projects].sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  const groups = ov.project_groups || [];
   const box = h("div", { class: "list" });
   const fill = () => {
     const q = ST.pq.toLowerCase();
-    const items = list.filter(p => (ST.pfilter === "all" || p.status === ST.pfilter) && (!q || (p.title + " " + p.id + " " + p.client).toLowerCase().includes(q)));
-    box.replaceChildren(...(items.length ? items.map(p => h("button", {
-      class: "item" + (p.id === ST.pid ? " on" : ""), title: p.client || "",
-      onclick: () => { if (p.id !== ST.pid) stationGo("projects", { pid: p.id, kfile: null }); } },
-      h("span", { class: "t" }, p.title), p.lock ? h("span", { class: "dot", title: "в работе: " + p.lock.by }) : null))
+    const fits = (p) => (ST.pfilter === "all" || p.status === ST.pfilter) && (!q || (p.title + " " + p.id + " " + p.client).toLowerCase().includes(q));
+    const inGroup = new Set(groups.flatMap(g => g.projects));
+    const item = (p) => projectItem(p, ov, box);
+    const loose = h("div", { class: "loose" }, list.filter(p => !inGroup.has(p.id) && fits(p)).map(item));
+    if (groups.length) dropTarget(loose, "");
+    const blocks = groups.map(g => {
+      const all = list.filter(p => g.projects.includes(p.id)); const shown = all.filter(fits);
+      if (!shown.length && (all.length || q)) return null;  // при поиске и фильтре — только группы с найденным
+      return groupBlock(g, shown.map(item), !!q);
+    }).filter(Boolean);
+    box.replaceChildren(...(loose.children.length || blocks.length ? [loose, ...blocks]
       : [h("div", { class: "empty" }, list.length ? "Ничего не найдено" : "Пусто")]));
   };
   fill();
@@ -195,6 +215,156 @@ function projectList(ov) {
   return [search || chips ? h("div", { class: "pad-s" }, search, chips) : null, box];
 }
 
+// ---------- группы проектов: как папки в боковой панели Claude — свернуть, переименовать, перетащить проект
+const DRAG_TYPE = "text/x-pv-project";
+const SHUT_KEY = "pv.groups.collapsed";  // свёрнутые группы — только в этом браузере, в файлы не пишем
+function shutGroups() { try { return new Set(JSON.parse(localStorage.getItem(SHUT_KEY) || "[]")); } catch { return new Set(); } }
+function setShut(name, on) { const s = shutGroups(); if (on) s.add(name); else s.delete(name); localStorage.setItem(SHUT_KEY, JSON.stringify([...s])); }
+
+function projectItem(p, ov, listBox) {
+  const canDrag = (ov.project_groups || []).length > 0;
+  const wrap = h("div", { class: "iwrap", draggable: canDrag ? "true" : null,
+    oncontextmenu: (e) => { e.preventDefault(); projectMenu(p, ov, wrap, pointAt(e)); } });
+  if (canDrag) {
+    wrap.addEventListener("dragstart", (e) => { e.dataTransfer.setData(DRAG_TYPE, p.id); e.dataTransfer.effectAllowed = "move"; listBox.classList.add("dragging"); });
+    wrap.addEventListener("dragend", () => listBox.classList.remove("dragging"));
+  }
+  const more = h("button", { class: "more", title: "Переименовать, перенести в группу", "aria-label": "Действия с проектом",
+    onclick: (e) => { e.stopPropagation(); projectMenu(p, ov, wrap, more); } }, "⋯");
+  wrap.append(h("button", { class: "item" + (p.id === ST.pid ? " on" : ""), title: p.client || "",
+    onclick: () => { if (p.id !== ST.pid) stationGo("projects", { pid: p.id, kfile: null }); } },
+    h("span", { class: "t" }, p.title), p.lock ? h("span", { class: "dot", title: "в работе: " + p.lock.by }) : null), more);
+  return wrap;
+}
+function projectMenu(p, ov, wrap, anchor) {
+  const groups = ov.project_groups || [];
+  const cur = groups.find(g => g.projects.includes(p.id));
+  popMenu(anchor, [
+    { text: "Переименовать", run: () => renameProject(p, wrap) },
+    "-", { label: "Группа" },
+    ...groups.map(g => ({ text: g.name, on: g === cur, run: () => moveProject(p.id, g.name) })),
+    cur ? { text: "Без группы", on: false, run: () => moveProject(p.id, "") } : null,
+    { text: "Новая группа…", on: false, run: () => newGroup(p.id) },
+  ]);
+}
+function groupBlock(g, items, searching) {
+  const shut = !searching && shutGroups().has(g.name);
+  const block = h("div", { class: "pgroup" + (shut ? " shut" : "") });
+  const toggle = () => { const s = !block.classList.contains("shut"); block.classList.toggle("shut", s); setShut(g.name, s); head.setAttribute("aria-expanded", String(!s)); };
+  const more = h("button", { class: "more", title: "Переименовать, удалить", "aria-label": "Действия с группой",
+    onclick: (e) => { e.stopPropagation(); groupMenu(g, head, more); } }, "⋯");
+  const head = h("div", { class: "ghead" + (g.projects.includes(ST.pid) ? " has-on" : ""), role: "button", tabindex: "0", "aria-expanded": String(!shut),
+    onclick: toggle, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } },
+    oncontextmenu: (e) => { e.preventDefault(); groupMenu(g, head, pointAt(e)); } },
+    h("span", { class: "gname" }, g.name), h("span", { class: "chev" }), more);
+  block.append(head, h("div", { class: "gbody" }, items.length ? items : h("div", { class: "gempty" }, "Пусто — перетащите сюда проект")));
+  dropTarget(block, g.name);
+  return block;
+}
+function groupMenu(g, head, anchor) {
+  popMenu(anchor, [
+    { text: "Переименовать", run: () => inlineEdit(head, g.name, (name) => {
+      const shut = shutGroups().has(g.name);  // свёрнутость переходит к новому названию
+      return groupsOp({ op: "rename", name: g.name, new: name }, () => { setShut(g.name, false); if (shut) setShut(name, true); });
+    }) },
+    { text: "Удалить группу", danger: true, run: () => {
+      if (g.projects.length && !confirm(`Удалить группу «${g.name}»? Проекты останутся — просто без группы.`)) return;
+      setShut(g.name, false); groupsOp({ op: "delete", name: g.name });
+    } },
+  ]);
+}
+function dropTarget(el, name) {
+  el.addEventListener("dragover", (e) => { if (!e.dataTransfer.types.includes(DRAG_TYPE)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; el.classList.add("drop"); });
+  el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("drop"); });
+  el.addEventListener("drop", (e) => { e.preventDefault(); el.classList.remove("drop"); const id = e.dataTransfer.getData(DRAG_TYPE); if (id) moveProject(id, name); });
+}
+async function groupsOp(body, done) {
+  const r = await api("/api/station/groups", body);
+  if (done) done();
+  patchCache("overview", (d) => { d.project_groups = r.groups; });
+  render();
+}
+function moveProject(id, name) {
+  const ov = (CACHE.get("overview") || {}).data;
+  const cur = ov && (ov.project_groups || []).find(g => g.projects.includes(id));
+  if ((cur ? cur.name : "") === name) return;
+  if (name) setShut(name, false);  // перенесённый проект должен остаться на виду
+  return groupsOp({ op: "move", id, name });
+}
+function newGroup(pid) {
+  const name = h("input", { type: "text", placeholder: "Например: Подработки" });
+  const err = h("div", { class: "err" });
+  let closeFn;
+  const create = async () => {
+    try { await groupsOp(pid ? { op: "move", id: pid, name: name.value } : { op: "create", name: name.value }); closeFn(); }
+    catch (x) { err.textContent = x.message; }
+  };
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") create(); });
+  modal("Новая группа", close => { closeFn = close; return [h("label", { class: "f" }, h("span", {}, "Название"), name), err,
+    h("div", { class: "foot" }, h("button", { class: "btn", onclick: close }, "Отмена"), h("button", { class: "btn primary", onclick: create }, "Создать"))]; });
+  setTimeout(() => name.focus(), 0);
+}
+function renameProject(p, target) {
+  inlineEdit(target, p.title, async (title) => {
+    const r = await api("/api/station/project/rename", { id: p.id, title });
+    patchCache("overview", (d) => { const x = d.projects.find(q => q.id === p.id); if (x) x.title = r.title; });
+    patchCache("project:" + p.id, (d) => { d.title = r.title; if (d.card) d.card.title = r.title; });
+    CACHE.delete(`file:project:${p.id}:project.json`);  // карточка изменилась — открыть её заново, без конфликта правки
+    render();
+  });
+}
+
+// Поле ввода на месте текста: Enter или уход фокуса — сохранить, Esc — отменить
+function inlineEdit(target, value, onSave) {
+  if (target.querySelector("input.inline-edit")) return;
+  const before = [...target.childNodes]; const drag = target.getAttribute("draggable");
+  const inp = h("input", { type: "text", class: "inline-edit", value, spellcheck: "false" });
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true; ST.editing = false;
+    const v = inp.value.replace(/\s+/g, " ").trim();
+    if (save && v && v !== value) { try { await onSave(v); return; } catch (x) { toast(x.message); } }
+    target.replaceChildren(...before); if (drag) target.setAttribute("draggable", drag);
+  };
+  inp.addEventListener("keydown", (e) => {
+    e.stopPropagation();  // пробел и Enter не должны сворачивать группу или открывать поиск
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  });
+  for (const ev of ["click", "mousedown", "dblclick"]) inp.addEventListener(ev, (e) => e.stopPropagation());
+  inp.addEventListener("blur", () => finish(true));
+  ST.editing = true; target.removeAttribute("draggable");
+  target.replaceChildren(inp); inp.focus(); inp.select();
+}
+
+// Всплывающее меню у кнопки «⋯» или под курсором (правый щелчок)
+let closeMenu = null, shutBy = null;
+function pointAt(e) { return { x: e.clientX, y: e.clientY }; }
+function popMenu(anchor, items) {
+  if (closeMenu) closeMenu();
+  if (shutBy && shutBy.el === anchor && Date.now() - shutBy.at < 400) return;  // повторный щелчок по «⋯» — закрыть, а не открыть снова
+  const isEl = anchor instanceof Element;
+  const r = isEl ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  const el = h("div", { class: "pmenu", role: "menu" }, items.filter(Boolean).map(it => it === "-" ? h("div", { class: "sep" })
+    : it.label ? h("div", { class: "mlabel" }, it.label)
+    : h("button", { role: "menuitem", class: it.danger ? "danger" : null, onclick: () => { close(); it.run(); } },
+      "on" in it ? h("span", { class: "ck" }, it.on ? "✓" : "") : null, it.text)));
+  document.body.append(el);
+  el.style.left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8)) + "px";
+  el.style.top = (r.bottom + 4 + el.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - el.offsetHeight - 4) : r.bottom + 4) + "px";
+  if (isEl) anchor.classList.add("open");
+  const away = (e) => { if (!el.contains(e.target)) { if (isEl && anchor.contains(e.target)) shutBy = { el: anchor, at: Date.now() }; close(); } };
+  const key = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  function close() {
+    el.remove(); if (isEl) anchor.classList.remove("open"); closeMenu = null;
+    document.removeEventListener("mousedown", away, true); document.removeEventListener("keydown", key, true);
+    document.removeEventListener("scroll", close, true); window.removeEventListener("blur", close); window.removeEventListener("resize", close);
+  }
+  document.addEventListener("mousedown", away, true); document.addEventListener("keydown", key, true);
+  document.addEventListener("scroll", close, true); window.addEventListener("blur", close); window.addEventListener("resize", close);
+  closeMenu = close;
+}
+
 function projectDetail(p) {
   setTimeout(() => prefetchFiles(p), 300);
   const g = S.groups.find(x => x.name === p.vault_group);
@@ -203,7 +373,8 @@ function projectDetail(p) {
     : ST.ptab === "access" ? projAccess(p, g) : projOverview(p);
   return [
     h("div", { class: "phead" },
-      h("div", {}, h("h1", {}, p.title), h("div", { class: "row muted s" }, p.client || null, statusBadge(p.status))),
+      h("div", {}, h("h1", { class: "editable", onclick: (e) => renameProject(p, e.currentTarget) }, p.title),
+        h("div", { class: "row muted s" }, p.client || null, statusBadge(p.status))),
       h("div", { class: "row muted s" }, p.folder ? h("button", { class: "btn small ghost mono", title: "Скопировать путь", onclick: () => copyText(p.folder) }, p.folder) : null,
         p.repo ? h("a", { href: p.repo, target: "_blank", rel: "noopener noreferrer" }, "репозиторий ↗") : null)),
     h("nav", { class: "subtabs" }, tabs.map(([k, l]) => h("button", { class: ST.ptab === k ? "on" : "", onclick: () => { if (ST.ptab !== k) stationGo("projects", { ptab: k }); } },
@@ -237,16 +408,26 @@ function projOverview(p) {
           h("button", { class: "btn small", onclick: () => runJob({ kind: "do", id: p.id, name, dry: true }, `Пробный запуск: ${name}`) }, "Пробный запуск"),
           h("button", { class: "btn small primary", disabled: gt.fails.length ? true : null, title: gt.fails.length ? "Сначала выполните условия" : null, onclick: () => confirmRun(p, name) }, "Выполнить…")));
     }) : h("p", { class: "muted" }, "Действий нет."));
-  const state = card("Сейчас",
+  const hasStatus = p.files.some(f => f.path === "status.md");
+  const now = card("Сейчас", hasStatus
+    ? fileView("project", p.id, "status.md", { noTitle: true, onSaved: () => invalidate("project:" + p.id) })
+    : [h("p", { class: "muted" }, "Где остановились и что дальше. Нейросеть переписывает это в конце работы, можно и вручную."),
+      h("button", { class: "btn small", onclick: async () => {
+        await api("/api/station/file/save", { scope: "project", id: p.id, path: "status.md", text: STATUS_TPL, hash: null });
+        invalidate("project:" + p.id); render();
+      } }, "Заполнить")]);
+  const state = card("Состояние",
     h("div", { class: "line" }, gitBadge(p)),
     p.lock ? h("div", { class: "line row between" }, h("span", {}, h("span", { class: "chip info" }, "в работе"), ` ${p.lock.by}`, p.lock.task ? ` — ${p.lock.task}` : "", h("span", { class: "muted s" }, ` · ${ago(p.lock.at)}`)),
       h("button", { class: "btn small", onclick: async () => { if (!confirm(`Снять занятость «${p.lock.by}»? Только если исполнитель точно закончил.`)) return; await api("/api/station/release", { id: p.id }); invalidate("project:" + p.id); invalidate("overview"); render(); } }, "Освободить"))
       : h("div", { class: "line muted s" }, "Никто не работает над проектом"));
-  const next = p.next.length ? card("Дальше", h("ul", { class: "plain" }, p.next.map(x => h("li", {}, mdInline(x))))) : null;
+  const next = p.next.length && !hasStatus ? card("Дальше", h("ul", { class: "plain" }, p.next.map(x => h("li", {}, mdInline(x))))) : null;
   const recent = p.journal.length ? card("Последнее в журнале", p.journal.slice(0, 2).map(entryView),
     h("button", { class: "btn small ghost", onclick: () => stationGo("projects", { ptab: "journal" }) }, "Весь журнал →")) : null;
-  return h("div", { class: "cards" }, h("div", {}, state, next, recent), h("div", {}, checks, actions));
+  return h("div", { class: "cards" }, h("div", {}, now, state, next, recent), h("div", {}, checks, actions));
 }
+// Пустое «Сейчас» — то же, что STATUS_TPL в station.py
+const STATUS_TPL = "# Сейчас\n\n**Цель:** \n\n**Где остановились:** \n\n**Дальше:**\n- \n\n**Открытые вопросы:**\n- \n";
 
 function entryView(e) {
   return h("article", { class: "entry" }, h("div", { class: "row s" }, h("b", {}, e.at), h("span", { class: "chip" + (e.by === "я" ? " info" : "") }, e.by || "—")), md(e.text));
@@ -274,7 +455,7 @@ function projJournal(p, key = "project:" + p.id) {
 }
 
 const KNOW_GROUPS = [
-  ["О проекте", f => ["README.md", "rules.md"].includes(f), { "README.md": "Описание", "rules.md": "Правила" }],
+  ["О проекте", f => ["status.md", "README.md", "rules.md"].includes(f), { "status.md": "Сейчас", "README.md": "Описание", "rules.md": "Правила" }],
   ["Заметки", f => f.startsWith("notes/"), {}],
   ["Память Claude", f => f.startsWith("memory/"), { "memory/MEMORY.md": "Оглавление памяти" }],
   ["Настройки проекта", f => f === "project.json" || f.startsWith("actions/") || f === "journal.md",
@@ -334,7 +515,7 @@ function fileView(scope, id, path, opts = {}) {
     cur = data; ST.editing = false;
     const canDel = (scope === "project" && /^(notes|memory)\//.test(path)) || (scope === "core" && /^core\/(notes|memory)\//.test(path));
     let body;
-    if (isMd) body = md(cur.text);
+    if (isMd) body = md(opts.noTitle ? cur.text.replace(/^\s*#\s+[^\n]*\n+/, "") : cur.text);  // заголовок уже есть у карточки
     else if (/\.json$/i.test(path)) { let t = cur.text; try { t = JSON.stringify(JSON.parse(cur.text), null, 2); } catch { } body = h("pre", { class: "code" }, t); }
     else body = h("pre", { class: "code" }, cur.text);
     box.replaceChildren(...[  // replaceChildren(null) печатает «null» — пустые части убираем

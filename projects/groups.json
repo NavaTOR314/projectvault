@@ -1,0 +1,11 @@
+{
+  "groups": [
+    {
+      "name": "axleapp",
+      "projects": [
+        "axleapp",
+        "pos-agent"
+      ]
+    }
+  ]
+}

@@ -19,7 +19,7 @@ metadata:
 - команда, где упомянуто имя закрытого файла (или `.env`), блокируется хуком, даже если это `grep`-шаблон.
 
 **Устройство.**
-- Карта проекта — `CLAUDE.md` в коде. Правила модулей — `.claude/rules/` с `paths:`.
+- С 27.11 память проекта — в Базе по общей схеме (README, rules, status, `notes/module-map.md`); CLAUDE.md из кода убран (копия — `notes/archive/`). Правила модулей — `projects/axleapp/rules/`, в коде `.claude/rules` — связка на них.
 - «Дежурный бот» (`.claude/desk/`) отвечает ТП в админ-боте, Фрэнк его пока не выключил.
 - У Фрэнка всё было на OSPanel, в 37 файлах зашит путь `C:\OSPanel\domains\tgbot.axle-crm.local`.
 

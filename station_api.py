@@ -25,6 +25,7 @@ MAX_FILE = 1_000_000
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+GROUPS_LOCK = threading.Lock()
 
 SKILL_TPL = """---
 name: {name}
@@ -207,7 +208,9 @@ def overview(groups: dict) -> dict:
     known = {x["vault_group"] for x in projects}
     orphan = [{"name": n, "title": g["title"], "group_id": g["id"], "folder": g.get("folder", ""), "secrets": g["secrets"],
                "status": g["status"]} for n, g in groups.items() if n not in known and g["section"] == "project"]
-    return {"projects": projects, "orphan_groups": orphan, "skills": sk, "agents": ag,
+    ids = {x["id"] for x in projects}
+    pgroups = [{"name": g["name"], "projects": [i for i in g["projects"] if i in ids]} for g in station.load_groups()]
+    return {"projects": projects, "project_groups": pgroups, "orphan_groups": orphan, "skills": sk, "agents": ag,
             "station": str(station.root())}
 
 
@@ -522,6 +525,18 @@ def handle(path: str, body: dict, err, groups: dict) -> dict:
         except station.StationError as e:
             raise err(400, str(e))
         return {"ok": True}
+    if sub == "project/rename":
+        try:
+            return {"ok": True, "title": station.rename_project(body.get("id", ""), body.get("title", ""))["title"]}
+        except station.StationError as e:
+            raise err(400, str(e))
+    if sub == "groups":  # группы в списке проектов: create / rename / delete / move
+        try:
+            with GROUPS_LOCK:  # сервер многопоточный: правки файла групп — по одной
+                return {"groups": station.edit_groups(body.get("op", ""), body.get("name") or "", body.get("new") or "",
+                                                      body.get("id") or "")}
+        except station.StationError as e:
+            raise err(400, str(e))
     if sub == "release":
         try:
             station.release(body.get("id", ""), force=True)

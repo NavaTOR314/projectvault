@@ -1026,6 +1026,45 @@ def link_claude_memory(p: dict) -> str:
     return "память Claude хранится в Базе" if r.returncode == 0 else f"память Claude: не удалось связать папки ({r.stdout.strip() or r.stderr.strip()})"
 
 
+def link_module_rules(p: dict) -> str:
+    """Правила модулей живут в Базе (projects/<id>/rules/), а Claude подхватывает их сам по путям из
+    <папка кода>/.claude/rules — туда ставим связку. Правила, что уже лежат в папке кода, переезжают в Базу;
+    git связку не замечает: отслеживаемые файлы видны по тем же путям."""
+    if os.name != "nt":
+        return "правила модулей: связка поддерживается только в Windows"
+    target = Path(p["_dir"]) / "rules"
+    target.mkdir(parents=True, exist_ok=True)
+    link = Path(p["folder"]) / ".claude" / "rules"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(link) and not link.exists():  # связка осталась, а папка переехала
+        os.rmdir(link)
+    if link.exists():
+        try:
+            if link.resolve() == target.resolve():
+                return "правила модулей уже в Базе"
+        except OSError:
+            pass
+        moved, clash = 0, []
+        for f in link.iterdir():
+            dst = target / f.name
+            if dst.exists():
+                if f.is_file() and dst.read_bytes() == f.read_bytes():
+                    f.unlink()  # та же копия уже в Базе
+                else:
+                    clash.append(f.name)
+                continue
+            shutil.move(str(f), str(dst))
+            moved += 1
+        if clash:
+            return f"правила модулей: в {link} и в Базе разные файлы с одинаковыми именами ({', '.join(clash)}) — сведите вручную"
+        link.rmdir()
+        if moved:
+            out(f"  правила модулей: {moved} перенесено из папки кода в Базу")
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, check=False)
+    return ("правила модулей — в Базе, Claude подхватывает их по путям" if r.returncode == 0
+            else f"правила модулей: не удалось связать папки ({r.stdout.strip() or r.stderr.strip()})")
+
+
 LEGACY_MARK = "# Доступы этого проекта — только через «Сейф проектов» (vault)"
 
 
@@ -1064,6 +1103,7 @@ def c_init(a):
     else:
         out("  git не найден в папке — после «git init» выполните vault init ещё раз")
     out("  " + link_claude_memory(p))
+    out("  " + link_module_rules(p))
     left = []
     for name in (".vault.json", "CLAUDE.local.md", ".env.tpl"):
         f = folder / name
@@ -1076,7 +1116,7 @@ def c_init(a):
             left.append(name)
     if left:
         out("  в папке остались файлы прежней схемы: " + ", ".join(left) + " — уберите их из репозитория, если они наши")
-    out("В папке проекта новых файлов нет. Контекст для нейросети: vault context")
+    out("В репозиторий проекта ничего не попадает: .claude/ — локальная связка, исключена из git. Контекст для нейросети: vault context")
 
 
 # ---------------------------------------------------------------- База
@@ -1123,10 +1163,19 @@ def c_context(a):
         except Exception:  # noqa: BLE001
             pass
         sys.exit(0)
+    if a.stop_hook:  # Stop-хук Claude: давно не было сводки в Базе — попросить записать (страховка); не ломает сессию
+        try:
+            reason = station.summary_nudge(_hook_input())
+            if reason:
+                sys.stdout.write(json.dumps({"decision": "block", "reason": reason}) + "\n")
+                sys.stdout.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(0)
     if a.hook:  # SessionStart-хук Claude: JSON на входе, JSON на выходе; никогда не ломает запуск сессии
         try:
             data = _hook_input()
-            text, _ = station.context_for(data.get("cwd") or os.getcwd())
+            text, _ = station.context_for(data.get("cwd") or os.getcwd(), skills=False)
             if text:
                 _hook_output("SessionStart", text)
         except Exception:  # noqa: BLE001
@@ -1343,6 +1392,7 @@ def main(argv: list[str]) -> None:
     sp("projects")
     x = sp("context"); x.add_argument("--hook", action="store_true")
     x.add_argument("--prompt-hook", dest="prompt_hook", action="store_true")
+    x.add_argument("--stop-hook", dest="stop_hook", action="store_true")
     x = sp("note"); x.add_argument("text", nargs="+"); x.add_argument("--by")
     x = sp("check"); x.add_argument("names", nargs="*")
     x = sp("do"); x.add_argument("action"); x.add_argument("--dry-run", action="store_true"); x.add_argument("--by")
